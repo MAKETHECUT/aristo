@@ -152,7 +152,7 @@ let splitLayoutWidth = 0;
 let splitResizeTimer;
 
 const SPLIT_SELECTORS =
-    "h1,h2,h3,h4,h5,h6,p,.logo,.links,.burger,.footer-links";
+    "h1,h2,h3,h4,h5,h6,p,.logo,.burger,.footer-links";
 
 function getSplitTargets() {
     return gsap.utils
