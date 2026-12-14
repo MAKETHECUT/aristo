@@ -145,52 +145,165 @@ function removeLoadingOverlay() {
 // ==============================================
 gsap.registerPlugin(SplitText, ScrollTrigger);
 
-let splitInstances = []; // Store SplitText instances for cleanup
+let splitInstances = [];
+let splitTweens = [];
+let splitInitGeneration = 0;
+let splitLayoutWidth = 0;
+let splitResizeTimer;
 
-function initializeSplitText() {
-    if (window.innerWidth <= 767) return; // Only run on screens wider than 767px
+const SPLIT_SELECTORS =
+    "h1,h2,h3,h4,h5,h6,p,.logo,.links,.burger,.footer-links";
 
-    const headings = gsap.utils
-        .toArray("h1,h2,h3,h4,h5,h6,p,.logo,.links,.burger,.footer-links")
-        .filter(title => !title.closest(".catalog-content, .brands-catalog"));
+function getSplitTargets() {
+    return gsap.utils
+        .toArray(SPLIT_SELECTORS)
+        .filter(el => !el.closest(".catalog-content, .brands-catalog"));
+}
 
-    headings.forEach(title => title.style.visibility = "hidden");
-
-    setTimeout(() => {
-        headings.forEach((title, index) => {
-            setTimeout(() => {
-                title.style.visibility = "visible";
-
-                const childSplit = new SplitText(title, { type: "lines", linesClass: "split-child" });
-                const parentSplit = new SplitText(title, { type: "lines", linesClass: "split-parent" });
-                splitInstances.push(childSplit, parentSplit);
-
-                gsap.fromTo(
-                    childSplit.lines,
-                    { yPercent: 150, opacity: 0 },
-                    {
-                        scrollTrigger: {
-                            trigger: title,
-                            start: "top 100%",
-                            end: "bottom 100%",
-                            toggleActions: "play none none none",
-                        },
-                        duration: 1.3,
-                        yPercent: 0,
-                        ease: "power4.out",
-                        stagger: 0.1,
-                        opacity: 1,
-                    }
-                );
-            }, index * 0);
+async function whenLayoutReadyForSplit() {
+    if (document.fonts?.ready) {
+        try {
+            await document.fonts.ready;
+        } catch (_) {}
+    }
+    if (document.readyState !== "complete") {
+        await new Promise(resolve => {
+            window.addEventListener("load", resolve, { once: true });
         });
-    }, 100);
+    }
+    await new Promise(resolve => {
+        requestAnimationFrame(() => requestAnimationFrame(resolve));
+    });
+}
+
+function forceReflow(el) {
+    return el ? el.getBoundingClientRect().width : 0;
+}
+
+const SPLIT_HOST_TAGS = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6"]);
+
+function ensureSplitRoot(el) {
+    if (!SPLIT_HOST_TAGS.has(el.tagName)) return el;
+
+    let root = el.querySelector(":scope > .split-text-root");
+    if (!root) {
+        root = document.createElement("div");
+        root.className = "split-text-root";
+        root.dataset.splitRoot = "true";
+        while (el.firstChild) root.appendChild(el.firstChild);
+        el.appendChild(root);
+    }
+    return root;
+}
+
+function unwrapSplitRoots() {
+    document.querySelectorAll(".split-text-root[data-split-root]").forEach(root => {
+        const host = root.parentElement;
+        if (!host) return;
+        while (root.firstChild) host.insertBefore(root.firstChild, root);
+        root.remove();
+    });
+}
+
+function wrapSplitLineParents(lines) {
+    lines.forEach(line => {
+        if (line.parentElement?.classList.contains("split-parent")) return;
+        const parent = document.createElement("div");
+        parent.className = "split-parent";
+        line.parentNode.insertBefore(parent, line);
+        parent.appendChild(line);
+    });
+}
+
+function splitElementAtCurrentWidth(el) {
+    const root = ensureSplitRoot(el);
+    forceReflow(el);
+    forceReflow(root);
+
+    const split = new SplitText(root, {
+        type: "lines",
+        linesClass: "split-child",
+        reduceWhiteSpace: false,
+    });
+    wrapSplitLineParents(split.lines);
+    splitInstances.push(split);
+    return split;
 }
 
 function revertSplitText() {
-    // Revert all SplitText instances
+    splitTweens.forEach(tween => {
+        tween.scrollTrigger?.kill();
+        tween.kill();
+    });
+    splitTweens = [];
+
     splitInstances.forEach(instance => instance.revert());
     splitInstances = [];
+    unwrapSplitRoots();
+
+    getSplitTargets().forEach(el => {
+        el.style.removeProperty("visibility");
+    });
+}
+
+async function initializeSplitText() {
+    if (window.innerWidth <= 767) return;
+
+    const generation = ++splitInitGeneration;
+
+    await whenLayoutReadyForSplit();
+    if (generation !== splitInitGeneration) return;
+
+    const headings = getSplitTargets();
+    headings.forEach(title => {
+        title.style.visibility = "hidden";
+    });
+
+    await whenLayoutReadyForSplit();
+    if (generation !== splitInitGeneration) return;
+
+    forceReflow(document.documentElement);
+    splitLayoutWidth = window.innerWidth;
+
+    headings.forEach(title => {
+        title.style.visibility = "visible";
+        forceReflow(title);
+
+        const split = splitElementAtCurrentWidth(title);
+        const tween = gsap.fromTo(
+            split.lines,
+            { yPercent: 150, opacity: 0 },
+            {
+                scrollTrigger: {
+                    trigger: title,
+                    start: "top 100%",
+                    end: "bottom 100%",
+                    toggleActions: "play none none none",
+                },
+                duration: 1.3,
+                yPercent: 0,
+                ease: "power4.out",
+                stagger: 0.1,
+                opacity: 1,
+            }
+        );
+        splitTweens.push(tween);
+    });
+
+    ScrollTrigger.refresh();
+}
+
+function scheduleSplitTextReflow() {
+    if (window.innerWidth <= 767) return;
+
+    clearTimeout(splitResizeTimer);
+    splitResizeTimer = setTimeout(async () => {
+        const width = window.innerWidth;
+        if (width === splitLayoutWidth && splitInstances.length) return;
+
+        revertSplitText();
+        await initializeSplitText();
+    }, 250);
 }
 
 
@@ -439,8 +552,10 @@ document.querySelectorAll(".container-image img, .branch-image img, .grid-image 
         const currentWidth = window.innerWidth;
         if ((lastWidth > 767 && currentWidth <= 767) || (lastWidth <= 767 && currentWidth > 767)) {
             window.location.reload();
+            return;
         }
         lastWidth = currentWidth;
+        scheduleSplitTextReflow();
     });
 
  
@@ -764,9 +879,201 @@ class DragScroll {
     }
 }
 
+class AboutInfiniteGallery {
+    constructor(root) {
+        this.root = root;
+        this.container = root.querySelector(".about-gallery-wrapper, .slider-wrapper");
+        if (!this.container) return;
+
+        this.scrollX = 0;
+        this.smoothScrollX = 0;
+        this.totalWidth = 0;
+        this.originalWidth = 0;
+        this.isDragging = false;
+        this.dragStartX = 0;
+        this.lerp = window.innerWidth < 650 ? 0.1 : 0.06;
+        this.wheelMultiplier = 0.85;
+        this.dragMultiplier = 3;
+
+        this.stripClones();
+        this.originalItems = this.getOriginalItems();
+        if (this.originalItems.length === 0) return;
+
+        this.applySideMargins();
+        this.cloneItems();
+        this.calculateDimensions(true);
+        this.bindEvents();
+        this.animate();
+        this.remeasureWhenReady();
+        this.root.__aboutGalleryInstance = this;
+    }
+
+    getOriginalItems() {
+        return Array.from(
+            this.container.querySelectorAll(
+                ".about-gallery-item:not([data-about-gallery-clone]), .slider-item:not([data-about-gallery-clone])"
+            )
+        );
+    }
+
+    remeasureWhenReady() {
+        const imgs = this.originalItems.map((item) => item.querySelector("img")).filter(Boolean);
+        Promise.all(
+            imgs.map(
+                (img) =>
+                    img.complete
+                        ? Promise.resolve()
+                        : new Promise((resolve) => {
+                              img.addEventListener("load", resolve, { once: true });
+                              img.addEventListener("error", resolve, { once: true });
+                          })
+            )
+        ).then(() => this.calculateDimensions());
+        window.addEventListener("load", () => this.calculateDimensions(), { once: true });
+    }
+
+    stripClones() {
+        this.container?.querySelectorAll("[data-about-gallery-clone]").forEach((node) => node.remove());
+    }
+
+    cloneItems() {
+        const fragmentBefore = document.createDocumentFragment();
+        const fragmentAfter = document.createDocumentFragment();
+        this.originalItems.forEach((item) => {
+            const cloneBefore = item.cloneNode(true);
+            cloneBefore.setAttribute("data-about-gallery-clone", "true");
+            cloneBefore.setAttribute("aria-hidden", "true");
+            fragmentBefore.appendChild(cloneBefore);
+
+            const cloneAfter = item.cloneNode(true);
+            cloneAfter.setAttribute("data-about-gallery-clone", "true");
+            cloneAfter.setAttribute("aria-hidden", "true");
+            fragmentAfter.appendChild(cloneAfter);
+        });
+        this.container.insertBefore(fragmentBefore, this.container.firstChild);
+        this.container.appendChild(fragmentAfter);
+    }
+
+    applySideMargins() {
+        const vw = window.innerWidth / 100;
+        const sideMargin = 4 * vw;
+        this.container.style.paddingLeft = `${sideMargin}px`;
+        this.container.style.paddingRight = `${sideMargin}px`;
+    }
+
+    calculateDimensions(isInitial = false) {
+        const children = Array.from(this.container.children);
+        const third = children.length / 3;
+        if (third < 1) return;
+
+        const prevOriginalWidth = this.originalWidth;
+        const first = children[0];
+        const midFirst = children[third];
+        const last = children[children.length - 1];
+
+        this.originalWidth = midFirst.offsetLeft - first.offsetLeft;
+        this.totalWidth = last.offsetLeft + last.offsetWidth - first.offsetLeft;
+        if (this.originalWidth <= 0) return;
+
+        if (isInitial || prevOriginalWidth <= 0) {
+            this.scrollX = this.originalWidth;
+            this.smoothScrollX = this.originalWidth;
+        } else {
+            let phase = this.scrollX - prevOriginalWidth;
+            phase = ((phase % prevOriginalWidth) + prevOriginalWidth) % prevOriginalWidth;
+            this.scrollX = this.originalWidth + phase;
+            let smoothPhase = this.smoothScrollX - prevOriginalWidth;
+            smoothPhase = ((smoothPhase % prevOriginalWidth) + prevOriginalWidth) % prevOriginalWidth;
+            this.smoothScrollX = this.originalWidth + smoothPhase;
+        }
+    }
+
+    isInViewport() {
+        const rect = this.root.getBoundingClientRect();
+        const vh = window.innerHeight;
+        const leadBefore = vh * 0.38;
+        const leadAfter = vh * 0.22;
+        return rect.bottom > -leadAfter && rect.top < vh + leadBefore;
+    }
+
+    bindEvents() {
+        this.onWheel = (e) => this.handleWheel(e);
+        window.addEventListener("wheel", this.onWheel, { passive: true });
+
+        window.addEventListener("resize", () => {
+            this.stripClones();
+            this.originalItems = this.getOriginalItems();
+            this.cloneItems();
+            this.applySideMargins();
+            this.calculateDimensions();
+        });
+
+        this.root.addEventListener("mousedown", (e) => this.onDragStart(e));
+        window.addEventListener("mousemove", (e) => this.onDragMove(e));
+        window.addEventListener("mouseup", () => this.onDragEnd());
+        this.root.addEventListener("touchstart", (e) => this.onDragStart(e), { passive: true });
+        window.addEventListener("touchmove", (e) => this.onDragMove(e), { passive: false });
+        window.addEventListener("touchend", () => this.onDragEnd());
+    }
+
+    handleInfiniteScroll() {
+        const originalWidth = this.originalWidth;
+        if (originalWidth <= 0) return;
+
+        if (this.scrollX < 0) {
+            this.scrollX += originalWidth;
+            this.smoothScrollX += originalWidth;
+        } else if (this.scrollX > this.totalWidth - originalWidth) {
+            this.scrollX -= originalWidth;
+            this.smoothScrollX -= originalWidth;
+        }
+    }
+
+    handleWheel(e) {
+        if (!this.isInViewport()) return;
+        if (e.target.closest("button, input, textarea, select")) return;
+
+        this.scrollX += e.deltaY * this.wheelMultiplier;
+        this.handleInfiniteScroll();
+    }
+
+    onDragStart(e) {
+        this.isDragging = true;
+        this.dragStartX = e.clientX ?? e.touches?.[0]?.clientX;
+        this.root.style.cursor = "grabbing";
+    }
+
+    onDragMove(e) {
+        if (!this.isDragging) return;
+        const x = e.clientX ?? e.touches?.[0]?.clientX;
+        if (x == null) return;
+        if (e.cancelable && e.type === "touchmove") e.preventDefault();
+        const deltaX = x - this.dragStartX;
+        this.dragStartX = x;
+        this.scrollX -= deltaX * this.dragMultiplier;
+        this.handleInfiniteScroll();
+    }
+
+    onDragEnd() {
+        this.isDragging = false;
+        this.root.style.cursor = "";
+    }
+
+    animate() {
+        this.smoothScrollX += (this.scrollX - this.smoothScrollX) * this.lerp;
+        this.container.style.transform = `translateX(${-this.smoothScrollX}px)`;
+        requestAnimationFrame(() => this.animate());
+    }
+}
+
 // ✅ INIT sliders
 document.querySelectorAll(".slider").forEach((el) => {
+    if (el.closest(".about-slider")) return;
     new DragScroll(el, ".slider-wrapper", ".slider-item");
+});
+
+document.querySelectorAll(".about-slider").forEach((el) => {
+    new AboutInfiniteGallery(el);
 });
 
 // ✅ GLOBAL Recalculate Function (initial + after filter)
@@ -937,43 +1244,41 @@ document.querySelectorAll(".product-gallery").forEach((gallery) => {
 
       const gallery = document.getElementById("gallery");
       const slides = document.querySelectorAll(".gallery-slide");
-      let currentIndex = 0;
-      let slideInterval;
 
-      // Function to calculate and slide the gallery
-      function showSlide(index) {
-          const slideWidth = slides[0].clientWidth; // Assuming all slides have the same width
-          gsap.to(gallery, {
-              duration: 2.4,
-              x: -index * slideWidth + "px",
-              ease: "expo.inOut",
-              onComplete: () => {
-                  // Reset to the first slide without a transition if it's at the end
-                  if (index === slides.length - 1) {
-                      gsap.set(gallery, { x: 0 });
-                      currentIndex = 0;
+      if (gallery && slides.length > 0) {
+          let currentIndex = 0;
+          let slideInterval;
+
+          function showSlide(index) {
+              const slideWidth = slides[0].clientWidth;
+              gsap.to(gallery, {
+                  duration: 2.4,
+                  x: -index * slideWidth + "px",
+                  ease: "expo.inOut",
+                  onComplete: () => {
+                      if (index === slides.length - 1) {
+                          gsap.set(gallery, { x: 0 });
+                          currentIndex = 0;
+                      }
                   }
-              }
-          });
-          currentIndex = index;
-      }
+              });
+              currentIndex = index;
+          }
 
-      // Function to go to the next slide
-      function nextSlide() {
-          currentIndex = (currentIndex + 1) % slides.length;
+          function nextSlide() {
+              currentIndex = (currentIndex + 1) % slides.length;
+              showSlide(currentIndex);
+          }
+
+          function startAutoSlide() {
+              slideInterval = setInterval(() => {
+                  nextSlide();
+              }, 2500);
+          }
+
           showSlide(currentIndex);
+          startAutoSlide();
       }
-
-      // Automatically slide every 2 seconds
-      function startAutoSlide() {
-          slideInterval = setInterval(() => {
-              nextSlide();
-          }, 2500);
-      }
-
-      showSlide(currentIndex);
-      startAutoSlide();
-  
 
 };
 

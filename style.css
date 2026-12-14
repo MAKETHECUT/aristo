@@ -170,6 +170,18 @@ html {
     */
   }
 
+  .split-text-root,
+  .split-parent,
+  .split-child {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    white-space: normal;
+    text-wrap: wrap;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+
   .split-parent,
   .split-child {
     overflow-y: clip !important;
@@ -1343,6 +1355,9 @@ p {
 .modulnova-section {
   position:relative;
   min-height:153vw;
+  --modulnova-logo-width: 112.558vw;
+  --modulnova-marquee-gap: 8vw;
+  --modulnova-marquee-period: calc(var(--modulnova-logo-width) + var(--modulnova-marquee-gap));
 }
 .modulnova-lines {
   position: absolute;
@@ -1406,25 +1421,27 @@ p {
 }
 .marquee-inner {
   display: flex;
-  animation: scroll 8s linear infinite;
-}
-.marquee-inner::after {
-  content: "";
-  display: block;
-  width: 100%;
+  width: max-content;
+  flex-wrap: nowrap;
+  will-change: transform;
 }
 
-.marquee img {
-  width:112.558vw;
-  flex-shrink: 0;
-  padding:5vw;
+.modulnova-marquee-strip {
+  width: 100vw;
+  min-width: 100vw;
+  height: 25vw;
+  padding: 5vw 0;
+  box-sizing: border-box;
+  background-image: url("assets/677276fd561b48d392692e5e_MODULNOVA-LOGO-marquee.svg");
+  background-repeat: repeat-x;
+  background-position: 0 center;
+  background-size: var(--modulnova-marquee-period) auto;
+  will-change: background-position;
 }
-@keyframes scroll {
-  0% {
-    transform: translateX(0);
-  }
-  100% {
-    transform: translateX(-100%);
+
+@media (prefers-reduced-motion: reduce) {
+  .modulnova-marquee-strip {
+    background-position: 0 center !important;
   }
 }
 
@@ -1450,10 +1467,6 @@ p {
   .marquee {
     top:48%;
     zoom:150%;
-  }
-  .marquee-inner {
-    display: flex;
-    animation: scroll 8s linear infinite;
   }
   .modulnova-section {
     min-height:260vw;
