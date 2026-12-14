@@ -1358,6 +1358,7 @@ p {
   --modulnova-logo-width: 112.558vw;
   --modulnova-marquee-gap: 8vw;
   --modulnova-marquee-period: calc(var(--modulnova-logo-width) + var(--modulnova-marquee-gap));
+  --modulnova-marquee-duration: 10;
 }
 .modulnova-lines {
   position: absolute;
@@ -1423,7 +1424,16 @@ p {
   display: flex;
   width: max-content;
   flex-wrap: nowrap;
+  column-gap: var(--modulnova-marquee-gap);
   will-change: transform;
+}
+
+.modulnova-section .marquee-inner img {
+  width: var(--modulnova-logo-width);
+  max-width: none;
+  height: auto;
+  flex: 0 0 auto;
+  display: block;
 }
 
 .modulnova-marquee-strip {

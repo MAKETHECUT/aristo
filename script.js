@@ -1372,9 +1372,16 @@ document.addEventListener('DOMContentLoaded', () => {
 ============================================== */
 
 (function () {
-    const LOOP_SECONDS = 10;
+    function getMarqueeLoopSeconds(el) {
+        const section =
+            el.closest(".modulnova-section") || document.querySelector(".modulnova-section");
+        if (!section) return 10;
+        const raw = getComputedStyle(section).getPropertyValue("--modulnova-marquee-duration").trim();
+        const seconds = parseFloat(raw);
+        return Number.isFinite(seconds) && seconds > 0 ? seconds : 10;
+    }
 
-    function createMarqueeRunner({ measurePeriod, applyPosition }) {
+    function createMarqueeRunner({ measurePeriod, applyPosition, loopSeconds }) {
         let periodPx = 0;
         let pos = 0;
         let lastTime = 0;
@@ -1386,7 +1393,7 @@ document.addEventListener('DOMContentLoaded', () => {
             lastTime = time;
 
             if (periodPx > 0) {
-                pos -= (periodPx / (LOOP_SECONDS * 1000)) * dt;
+                pos -= (periodPx / (loopSeconds * 1000)) * dt;
                 while (pos <= -periodPx) pos += periodPx;
                 applyPosition(pos);
             }
@@ -1448,7 +1455,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function initModulnovaMarqueeStrip(strip) {
+        const loopSeconds = getMarqueeLoopSeconds(strip);
         const runner = createMarqueeRunner({
+            loopSeconds,
             measurePeriod: () => {
                 const size = getComputedStyle(strip).backgroundSize.split(" ")[0];
                 const parsed = parseFloat(size);
@@ -1464,7 +1473,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function initMarqueeInner(inner) {
+        const loopSeconds = getMarqueeLoopSeconds(inner);
         const runner = createMarqueeRunner({
+            loopSeconds,
             measurePeriod: () => {
                 const w = inner.scrollWidth;
                 return w > 0 ? w / 2 : 0;
