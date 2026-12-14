@@ -1367,6 +1367,140 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
+/* ==============================================
+  About — Modulnova marquee (strip or Webflow inner)
+============================================== */
+
+(function () {
+    const LOOP_SECONDS = 10;
+
+    function createMarqueeRunner({ measurePeriod, applyPosition }) {
+        let periodPx = 0;
+        let pos = 0;
+        let lastTime = 0;
+        let rafId = 0;
+
+        const tick = (time) => {
+            if (!lastTime) lastTime = time;
+            const dt = Math.min(time - lastTime, 50);
+            lastTime = time;
+
+            if (periodPx > 0) {
+                pos -= (periodPx / (LOOP_SECONDS * 1000)) * dt;
+                while (pos <= -periodPx) pos += periodPx;
+                applyPosition(pos);
+            }
+
+            rafId = requestAnimationFrame(tick);
+        };
+
+        const start = () => {
+            cancelAnimationFrame(rafId);
+            periodPx = measurePeriod();
+            if (!periodPx) return;
+            lastTime = 0;
+            rafId = requestAnimationFrame(tick);
+        };
+
+        const realign = () => {
+            const progress = periodPx ? pos / periodPx : 0;
+            periodPx = measurePeriod();
+            if (periodPx) {
+                pos = progress * periodPx;
+                while (pos <= -periodPx) pos += periodPx;
+                applyPosition(pos);
+            }
+        };
+
+        return { start, realign };
+    }
+
+    function bindResizeObserver(el, realign) {
+        if ("ResizeObserver" in window) {
+            new ResizeObserver(() => realign()).observe(el);
+        } else {
+            let resizeTimer;
+            window.addEventListener("resize", () => {
+                clearTimeout(resizeTimer);
+                resizeTimer = setTimeout(realign, 120);
+            });
+        }
+    }
+
+    function whenImagesReady(container, callback) {
+        const imgs = container.querySelectorAll("img");
+        if (!imgs.length) {
+            callback();
+            return;
+        }
+        Promise.all(
+            [...imgs].map(
+                (img) =>
+                    new Promise((resolve) => {
+                        if (img.complete) resolve();
+                        else {
+                            img.addEventListener("load", resolve, { once: true });
+                            img.addEventListener("error", resolve, { once: true });
+                        }
+                    })
+            )
+        ).then(callback);
+    }
+
+    function initModulnovaMarqueeStrip(strip) {
+        const runner = createMarqueeRunner({
+            measurePeriod: () => {
+                const size = getComputedStyle(strip).backgroundSize.split(" ")[0];
+                const parsed = parseFloat(size);
+                return Number.isFinite(parsed) ? parsed : 0;
+            },
+            applyPosition: (pos) => {
+                strip.style.backgroundPosition = `${pos}px center`;
+            },
+        });
+
+        bindResizeObserver(strip, runner.realign);
+        requestAnimationFrame(() => requestAnimationFrame(runner.start));
+    }
+
+    function initMarqueeInner(inner) {
+        const runner = createMarqueeRunner({
+            measurePeriod: () => {
+                const w = inner.scrollWidth;
+                return w > 0 ? w / 2 : 0;
+            },
+            applyPosition: (pos) => {
+                inner.style.transform = `translate3d(${pos}px, 0, 0)`;
+            },
+        });
+
+        bindResizeObserver(inner, runner.realign);
+        whenImagesReady(inner, () => {
+            requestAnimationFrame(() => requestAnimationFrame(runner.start));
+        });
+    }
+
+    function initModulnovaMarquee() {
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+        const strip = document.querySelector(".modulnova-marquee-strip");
+        if (strip) {
+            if (strip.dataset.marqueeInit === "1") return;
+            strip.dataset.marqueeInit = "1";
+            initModulnovaMarqueeStrip(strip);
+            return;
+        }
+
+        const inner = document.querySelector(".marquee .marquee-inner");
+        if (!inner || inner.dataset.marqueeInit === "1") return;
+        inner.dataset.marqueeInit = "1";
+        initMarqueeInner(inner);
+    }
+
+    if (document.readyState === "complete") initModulnovaMarquee();
+    else window.addEventListener("load", initModulnovaMarquee, { once: true });
+})();
+
 
 
 
