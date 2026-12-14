@@ -1404,9 +1404,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const start = () => {
             cancelAnimationFrame(rafId);
             periodPx = measurePeriod();
-            if (!periodPx) return;
+            if (!periodPx) return false;
             lastTime = 0;
             rafId = requestAnimationFrame(tick);
+            return true;
         };
 
         const realign = () => {
@@ -1454,6 +1455,61 @@ document.addEventListener('DOMContentLoaded', () => {
         ).then(callback);
     }
 
+    function readCssLengthPx(scope, varName) {
+        const probe = document.createElement("div");
+        probe.style.cssText = `position:absolute;left:-9999px;top:0;width:var(${varName});height:1px;visibility:hidden;pointer-events:none;`;
+        scope.appendChild(probe);
+        const px = probe.getBoundingClientRect().width;
+        probe.remove();
+        return px;
+    }
+
+    /** Webflow markup: width/gap live in CSS vars; lazy imgs can be 0×0 until sized. */
+    function applyMarqueeInnerLayout(inner) {
+        const section = inner.closest(".modulnova-section");
+        if (!section) return;
+
+        const cs = getComputedStyle(section);
+        const gap = cs.getPropertyValue("--modulnova-marquee-gap").trim();
+        const logoW = cs.getPropertyValue("--modulnova-logo-width").trim();
+        if (gap) inner.style.columnGap = gap;
+
+        inner.querySelectorAll("img").forEach((img) => {
+            if (logoW) {
+                img.style.width = logoW;
+                img.style.maxWidth = "none";
+                img.style.height = "auto";
+            }
+            img.loading = "eager";
+        });
+    }
+
+    function measureInnerMarqueePeriod(inner) {
+        const w = inner.scrollWidth;
+        if (w > 0) return w / 2;
+
+        const section = inner.closest(".modulnova-section");
+        if (!section) return 0;
+
+        const tilePx = readCssLengthPx(section, "--modulnova-marquee-period");
+        const count = inner.querySelectorAll("img").length;
+        return tilePx > 0 && count > 0 ? (tilePx * count) / 2 : 0;
+    }
+
+    function startMarqueeWhenReady(runner, inner, onStarted) {
+        let tries = 0;
+        const attempt = () => {
+            if (runner.start()) {
+                onStarted();
+                return;
+            }
+            if (tries++ < 120) requestAnimationFrame(attempt);
+        };
+
+        whenImagesReady(inner, attempt);
+        attempt();
+    }
+
     function initModulnovaMarqueeStrip(strip) {
         const loopSeconds = getMarqueeLoopSeconds(strip);
         const runner = createMarqueeRunner({
@@ -1473,21 +1529,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function initMarqueeInner(inner) {
+        applyMarqueeInnerLayout(inner);
+
         const loopSeconds = getMarqueeLoopSeconds(inner);
         const runner = createMarqueeRunner({
             loopSeconds,
-            measurePeriod: () => {
-                const w = inner.scrollWidth;
-                return w > 0 ? w / 2 : 0;
-            },
+            measurePeriod: () => measureInnerMarqueePeriod(inner),
             applyPosition: (pos) => {
                 inner.style.transform = `translate3d(${pos}px, 0, 0)`;
             },
         });
 
         bindResizeObserver(inner, runner.realign);
-        whenImagesReady(inner, () => {
-            requestAnimationFrame(() => requestAnimationFrame(runner.start));
+        startMarqueeWhenReady(runner, inner, () => {
+            inner.dataset.marqueeInit = "1";
         });
     }
 
