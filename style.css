@@ -186,6 +186,7 @@ html {
   .split-child {
     overflow: visible;
     line-height: inherit;
+    transform-origin: 50% 100%;
   }
 
 

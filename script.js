@@ -181,6 +181,59 @@ function initializeSplitText() {
 const SPLIT_SELECTORS =
     "h1,h2,h3,h4,h5,h6,p,.logo,.burger,.footer-links";
 
+const SPLIT_LINE_REVEAL = {
+    clipHidden: "inset(0% 0% 100% 0%)",
+    clipVisible: "inset(-40% 0% -28% 0%)",
+    duration: 1.3,
+    ease: "power4.out",
+    stagger: 0.1,
+};
+
+function primeSplitLines(lines) {
+    gsap.set(lines, {
+        clipPath: SPLIT_LINE_REVEAL.clipHidden,
+        yPercent: 100,
+        skewY: -1,
+        opacity: 1,
+        overflow: "visible",
+        transformOrigin: "50% 100%",
+        willChange: "clip-path, transform",
+    });
+}
+
+function settleSplitLines(lines) {
+    gsap.set(lines, {
+        clipPath: "none",
+        yPercent: 0,
+        skewY: 0,
+        opacity: 1,
+        overflow: "visible",
+        willChange: "auto",
+        clearProps: "transform",
+    });
+}
+
+function animateSplitLines(lines, triggerEl) {
+    primeSplitLines(lines);
+    return gsap.to(lines, {
+        scrollTrigger: {
+            trigger: triggerEl,
+            start: "top 100%",
+            end: "bottom 100%",
+            toggleActions: "play none none none",
+            invalidateOnRefresh: true,
+        },
+        duration: SPLIT_LINE_REVEAL.duration,
+        clipPath: SPLIT_LINE_REVEAL.clipVisible,
+        yPercent: 0,
+        skewY: 0,
+        opacity: 1,
+        ease: SPLIT_LINE_REVEAL.ease,
+        stagger: SPLIT_LINE_REVEAL.stagger,
+        onComplete: () => settleSplitLines(lines),
+    });
+}
+
 function getSplitTargets() {
     return gsap.utils
         .toArray(SPLIT_SELECTORS)
@@ -322,22 +375,7 @@ async function initializeSplitTextWorker() {
             const split = splitElementAtCurrentWidth(title);
             if (!split.lines.length) return;
 
-            gsap.set(split.lines, { yPercent: 150, opacity: 0 });
-            const tween = gsap.to(split.lines, {
-                scrollTrigger: {
-                    trigger: title,
-                    start: "top 100%",
-                    end: "bottom 100%",
-                    toggleActions: "play none none none",
-                    invalidateOnRefresh: true,
-                },
-                duration: 1.3,
-                yPercent: 0,
-                ease: "power4.out",
-                stagger: 0.1,
-                opacity: 1,
-            });
-            splitTweens.push(tween);
+            splitTweens.push(animateSplitLines(split.lines, title));
         });
 
         splitLayoutWidth = layoutWidth;
