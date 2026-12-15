@@ -189,6 +189,24 @@ html {
     transform-origin: 50% 100%;
   }
 
+  .navigation .nav-btn .split-parent,
+  .navigation .nav-btn .split-child,
+  .navigation a.catalog-button .split-parent,
+  .navigation a.catalog-button .split-child,
+  .logo .split-parent,
+  .logo .split-child,
+  .burger .split-parent,
+  .burger .split-child {
+    display: inline-block;
+    width: auto;
+    min-width: 0;
+  }
+
+  .navigation .nav-btn:has(.split-child),
+  .navigation a.catalog-button:has(.split-child) {
+    overflow: visible;
+  }
+
 
   /* ==============================================
      Hide Scrollbar

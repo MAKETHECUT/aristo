@@ -178,8 +178,9 @@ function initializeSplitText() {
     return splitTextInitPromise;
 }
 
-const SPLIT_SELECTORS =
+const SPLIT_BASE_SELECTORS =
     "h1,h2,h3,h4,h5,h6,p,.logo,.burger,.footer-links";
+const SPLIT_NAV_SELECTORS = ".navigation .nav-btn, .navigation a.catalog-button";
 
 const SPLIT_LINE_REVEAL = {
     clipHidden: "inset(0% 0% 100% 0%)",
@@ -192,7 +193,7 @@ const SPLIT_LINE_REVEAL = {
 function primeSplitLines(lines) {
     gsap.set(lines, {
         clipPath: SPLIT_LINE_REVEAL.clipHidden,
-        yPercent: 100,
+        yPercent: 150,
         skewY: -1,
         opacity: 1,
         overflow: "visible",
@@ -235,9 +236,13 @@ function animateSplitLines(lines, triggerEl) {
 }
 
 function getSplitTargets() {
-    return gsap.utils
-        .toArray(SPLIT_SELECTORS)
-        .filter(el => !el.closest(".catalog-content, .brands-catalog"));
+    const merged = [
+        ...gsap.utils.toArray(SPLIT_BASE_SELECTORS),
+        ...gsap.utils.toArray(SPLIT_NAV_SELECTORS),
+    ];
+    return [...new Set(merged)].filter(
+        el => !el.closest(".catalog-content, .brands-catalog")
+    );
 }
 
 async function whenLayoutReadyForSplit() {
@@ -401,6 +406,7 @@ function settleVisibleSplitLines() {
         const rect = trigger.getBoundingClientRect();
         if (rect.top < revealY || st.progress > 0) {
             tween.progress(1, false);
+            settleSplitLines(gsap.utils.toArray(tween.targets()));
         }
     });
 }
