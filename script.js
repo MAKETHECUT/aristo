@@ -201,15 +201,6 @@ function buildHeroElementsTimeline() {
 function runHeroPageEntrance() {
     if (heroPageEntrancePlayed) return;
     heroPageEntrancePlayed = true;
-
-    gsap.from(".catalog-container, .product-catalog, .blog-container, .contact-section, .page.brand", {
-        scale: 1.1,
-        transformOrigin: "center center",
-        duration: 1.5,
-        ease: "power4.inOut",
-        immediateRender: false,
-    });
-
     buildHeroElementsTimeline()?.play(0);
 }
 
@@ -581,19 +572,9 @@ function playHomeEntranceSequence() {
     const tHero = 0.06;
     const tLinks = step;
 
-    if (navItems.length) {
+    if (getNavBtnEntranceItems().length || getCatalogEntranceEl()) {
         tl.add(() => showEntranceRoot(".navigation .menu .links"), tLinks);
-        tl.fromTo(
-            navItems,
-            { yPercent: 150, opacity: 0 },
-            {
-                yPercent: 0,
-                opacity: 1,
-                duration: SPLIT_REVEAL.duration,
-                stagger: 0.06,
-            },
-            tLinks
-        );
+        addNavEntranceToTimeline(tl, tLinks);
     }
 
     const tBurger = tLinks + 0.22;
