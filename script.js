@@ -556,7 +556,6 @@ function playHomeEntranceSequence() {
     if (!entranceSplits) prepareHomeEntranceSplits();
 
     const splits = entranceSplits;
-    const navItems = getNavLinkEntranceItems();
     const fadeTargets = getEntranceFadeTargets();
 
     const tl = gsap.timeline({
