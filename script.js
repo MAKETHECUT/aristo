@@ -64,11 +64,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Apply language settings and initialize content
             updateLanguageSettings(storedLanguage);
 
-            // Delay SplitType until language is applied
-            setTimeout(() => {
-                removeLoadingOverlay(); // Show the page
-                requestSplitTextInit(); // Initialize animations after language is set
-            }, 300);
+            setTimeout(() => removeLoadingOverlay(), 300);
         }
     };
 
@@ -80,14 +76,22 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }, 50);
 
-    // Listen for language changes
+    // Listen for language changes (skip bootstrap / duplicate init events)
     Weglot.on("languageChanged", (newLang) => {
+        if (!splitLanguageReady || splitBooting) return;
+
         localStorage.setItem(PREFERRED_LANGUAGE_KEY, newLang);
         updateLanguageSettings(newLang);
 
-        revertSplitText(); // Reset SplitType
-        requestSplitTextInit(); // Reinitialize SplitType
+        revertSplitText();
+        requestSplitTextInit();
     });
+});
+
+document.addEventListener("DOMContentLoaded", () => {
+    if (typeof Weglot !== "undefined") return;
+    updateLanguageSettings(localStorage.getItem(PREFERRED_LANGUAGE_KEY) || "en");
+    setTimeout(() => removeLoadingOverlay(), 300);
 });
 
 // Update language-specific settings
@@ -134,9 +138,105 @@ function updateLanguageSettings(lang) {
 
 // Remove loading overlay to show the page
 function removeLoadingOverlay() {
-    if (loadingOverlay) {
-        loadingOverlay.style.opacity = 0;
-        setTimeout(() => loadingOverlay.remove(), 300); // Fade-out effect
+    if (!loadingOverlay?.parentNode) return;
+    loadingOverlay.style.transition = "opacity 0.3s ease";
+    loadingOverlay.style.opacity = "0";
+    setTimeout(() => loadingOverlay.remove(), 320);
+}
+
+function waitForWindowLoad() {
+    if (document.readyState === "complete") return Promise.resolve();
+    return new Promise(resolve => {
+        window.addEventListener("load", resolve, { once: true });
+    });
+}
+
+async function fadePageEntranceCovers() {
+    const pageCover = document.getElementById("pagecover");
+    if (pageCover) {
+        pageCover.style.opacity = "0";
+        await new Promise(resolve => {
+            pageCover.addEventListener("transitionend", resolve, { once: true });
+            setTimeout(resolve, 550);
+        });
+        pageCover.style.display = "none";
+    }
+    removeLoadingOverlay();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
+let splitLanguageReady = false;
+let splitBooting = false;
+let pageEntranceStarted = false;
+let heroPageEntrancePlayed = false;
+let heroElementsTimeline = null;
+
+function buildHeroElementsTimeline() {
+    if (heroElementsTimeline) return heroElementsTimeline;
+
+    const images = gsap.utils.toArray(".hero-elements img");
+    if (!images.length) return null;
+
+    gsap.set(".hero-elements img", { rotation: -240, y: "80dvh", opacity: 0 });
+
+    const totalRounds = 100;
+    heroElementsTimeline = gsap.timeline({
+        paused: true,
+        defaults: { ease: "expo.inOut", duration: 2 },
+    });
+
+    for (let round = 0; round < totalRounds; round++) {
+        images.forEach((img, index) => {
+            const startTime = round * images.length * 2 + index * 2;
+            heroElementsTimeline
+                .to(img, { rotation: 0, y: "0dvh", opacity: 1 }, startTime)
+                .to(img, { rotation: 240, y: "-80dvh", opacity: 0 }, startTime + 2)
+                .set(img, { rotation: -240, y: "80dvh", opacity: 0 }, startTime + images.length * 2);
+        });
+    }
+
+    return heroElementsTimeline;
+}
+
+function runHeroPageEntrance() {
+    if (heroPageEntrancePlayed) return;
+    heroPageEntrancePlayed = true;
+
+    gsap.from(".catalog-container, .product-catalog, .blog-container, .contact-section, .page.brand", {
+        scale: 1.1,
+        transformOrigin: "center center",
+        duration: 1.5,
+        ease: "power4.inOut",
+        immediateRender: false,
+    });
+
+    buildHeroElementsTimeline()?.play(0);
+}
+
+async function startEntranceAnimations() {
+    if (pageEntranceStarted) return;
+    pageEntranceStarted = true;
+    splitBooting = true;
+
+    try {
+        removeLoadingOverlay();
+        await whenLayoutReadyForSplit();
+        splitPlayEntrance = true;
+        await initializeSplitTextWorker({ entrance: true });
+        if (isHomePage()) {
+            playHomeEntranceSequence();
+        } else {
+            playNavLinksEntrance();
+            runHeroPageEntrance();
+        }
+        splitEntranceDone = true;
+        ScrollTrigger.refresh();
+    } catch (err) {
+        console.error("startEntranceAnimations failed", err);
+    } finally {
+        splitPlayEntrance = false;
+        splitBooting = false;
+        splitLanguageReady = true;
     }
 }
 
@@ -154,20 +254,26 @@ let splitResizeTimer;
 let splitTextInitTimer;
 let splitTextInitPromise = null;
 let splitTextInitPending = false;
+let splitTextInitOptions = {};
+let splitPlayEntrance = false;
+let splitEntranceDone = false;
 
-function requestSplitTextInit() {
+function requestSplitTextInit(options = {}) {
     splitTextInitPending = true;
+    if (options.entrance) splitTextInitOptions = options;
     clearTimeout(splitTextInitTimer);
     splitTextInitTimer = setTimeout(() => {
         splitTextInitPending = false;
-        void initializeSplitText();
+        const opts = splitTextInitOptions;
+        splitTextInitOptions = {};
+        void initializeSplitText(opts);
     }, 160);
 }
 
-function initializeSplitText() {
+function initializeSplitText(options = {}) {
     if (splitTextInitPromise) return splitTextInitPromise;
 
-    splitTextInitPromise = initializeSplitTextWorker().finally(() => {
+    splitTextInitPromise = initializeSplitTextWorker(options).finally(() => {
         splitTextInitPromise = null;
         if (splitTextInitPending) {
             splitTextInitPending = false;
@@ -178,45 +284,400 @@ function initializeSplitText() {
     return splitTextInitPromise;
 }
 
-const SPLIT_BASE_SELECTORS =
+const SPLIT_SELECTORS =
     "h1,h2,h3,h4,h5,h6,p,.logo,.burger,.footer-links";
-const SPLIT_NAV_SELECTORS = ".navigation .nav-btn, .navigation a.catalog-button";
 
-const SPLIT_LINE_REVEAL = {
-    clipHidden: "inset(0% 0% 100% 0%)",
-    clipVisible: "inset(-40% 0% -28% 0%)",
-    duration: 1.3,
+const SPLIT_REVEAL = {
+    duration: 1.43,
     ease: "power4.out",
     stagger: 0.1,
 };
 
+function isInInitialViewport(el) {
+    const rect = el.getBoundingClientRect();
+    return rect.top < window.innerHeight * 0.94 && rect.bottom > 0;
+}
+
+const ENTRANCE_OVERLAY_TRIGGER_PROGRESS = 0.6;
+const ENTRANCE_WIDGET_FADE_DURATION = 0.8;
+const ENTRANCE_WIDGET_FADE_EASE = "power2.out";
+
+const ENTRANCE_STASH_SELECTORS =
+    ".hero, .navigation .logo, .navigation .menu .links, .navigation .burger";
+
+const ENTRANCE_FADE_SELECTORS =
+    ".weglot-container, .wg-default, .userway_buttons_wrapper, .uwy, #userwayAccessibilityIcon";
+
+let entranceSplits = null;
+
+function isHomePage() {
+    return Boolean(document.querySelector(".main.home"));
+}
+
+function isHomeEntranceExclusive(el) {
+    if (!(el instanceof Element)) return false;
+    if (el.matches(".navigation .logo, .logo")) return true;
+    if (el.matches(".navigation .burger, .burger")) return true;
+    if (el.matches(".hero h1")) return true;
+    if (el.matches(".hero h6")) return true;
+    return false;
+}
+
+function getEntranceStashRoots() {
+    return gsap.utils.toArray(ENTRANCE_STASH_SELECTORS);
+}
+
+function getEntranceFadeTargets() {
+    return gsap.utils
+        .toArray(ENTRANCE_FADE_SELECTORS)
+        .filter((el, index, list) => list.indexOf(el) === index);
+}
+
+let entranceFadeObserver = null;
+
+function hideEntranceFadeWidgets() {
+    getEntranceFadeTargets().forEach(el => {
+        gsap.set(el, { opacity: 0, visibility: "hidden" });
+    });
+}
+
+function watchEntranceFadeWidgets() {
+    if (!document.documentElement.classList.contains("hide-entrance-widgets")) return;
+    hideEntranceFadeWidgets();
+    if (entranceFadeObserver) return;
+    entranceFadeObserver = new MutationObserver(() => hideEntranceFadeWidgets());
+    entranceFadeObserver.observe(document.body, { childList: true, subtree: true });
+}
+
+function stopEntranceFadeWatch() {
+    entranceFadeObserver?.disconnect();
+    entranceFadeObserver = null;
+}
+
+function stashEntranceViewportContent() {
+    getEntranceStashRoots().forEach(el => {
+        el.style.visibility = "hidden";
+    });
+    getSplitTargets().forEach(el => {
+        if (isInInitialViewport(el)) {
+            el.style.visibility = "hidden";
+        }
+    });
+    gsap.set(".hero-elements img", { rotation: -240, y: "80dvh", opacity: 0 });
+    hideEntranceFadeWidgets();
+}
+
+function showEntranceRoot(selector) {
+    const el = document.querySelector(selector);
+    if (el) el.style.visibility = "visible";
+}
+
+function revealEntranceStashRoots() {
+    getEntranceStashRoots().forEach(el => {
+        el.style.visibility = "visible";
+    });
+}
+
+function beginEntranceWidgetFade() {
+    document.documentElement.classList.remove("hide-entrance-widgets");
+    stopEntranceFadeWatch();
+    getEntranceFadeTargets().forEach(el => {
+        gsap.set(el, { visibility: "visible", opacity: 0 });
+    });
+}
+
+function finishEntranceWidgetHide() {
+    document.documentElement.classList.remove("hide-entrance-widgets");
+    stopEntranceFadeWatch();
+}
+
+const NAV_LINK_REVEAL_Y = 150;
+const CATALOG_REVEAL_Y = NAV_LINK_REVEAL_Y * 0.5;
+const NAV_ENTRANCE_STAGGER = 0.06;
+
+function getNavBtnEntranceItems() {
+    return gsap.utils.toArray(".navigation .menu .links .nav-btn div");
+}
+
+function getCatalogEntranceEl() {
+    return document.querySelector(".navigation .menu .links .catalog-button");
+}
+
+function primeNavLinksForEntrance() {
+    const navDivs = getNavBtnEntranceItems();
+    const catalog = getCatalogEntranceEl();
+
+    if (navDivs.length) {
+        gsap.set(navDivs, {
+            yPercent: NAV_LINK_REVEAL_Y,
+            opacity: 0,
+            transformOrigin: "50% 100%",
+        });
+    }
+
+    if (catalog) {
+        gsap.set(catalog, {
+            yPercent: CATALOG_REVEAL_Y,
+            opacity: 0,
+            transformOrigin: "50% 100%",
+        });
+    }
+}
+
+function playNavLinksEntrance() {
+    const navDivs = getNavBtnEntranceItems();
+    const catalog = getCatalogEntranceEl();
+    if (!navDivs.length && !catalog) return;
+
+    const tl = gsap.timeline({
+        onComplete: () => {
+            gsap.set([...navDivs, catalog].filter(Boolean), { clearProps: "transform" });
+        },
+    });
+
+    if (navDivs.length) {
+        tl.to(navDivs, {
+            yPercent: 0,
+            opacity: 1,
+            duration: SPLIT_REVEAL.duration,
+            ease: SPLIT_REVEAL.ease,
+            stagger: NAV_ENTRANCE_STAGGER,
+        });
+    }
+
+    if (catalog) {
+        tl.to(
+            catalog,
+            {
+                yPercent: 0,
+                opacity: 1,
+                duration: SPLIT_REVEAL.duration,
+                ease: SPLIT_REVEAL.ease,
+            },
+            navDivs.length * NAV_ENTRANCE_STAGGER
+        );
+    }
+}
+
+function addNavEntranceToTimeline(tl, position) {
+    const navDivs = getNavBtnEntranceItems();
+    const catalog = getCatalogEntranceEl();
+
+    if (navDivs.length) {
+        tl.fromTo(
+            navDivs,
+            { yPercent: NAV_LINK_REVEAL_Y, opacity: 0 },
+            {
+                yPercent: 0,
+                opacity: 1,
+                duration: SPLIT_REVEAL.duration,
+                stagger: NAV_ENTRANCE_STAGGER,
+            },
+            position
+        );
+    }
+
+    if (catalog) {
+        tl.fromTo(
+            catalog,
+            { yPercent: CATALOG_REVEAL_Y, opacity: 0 },
+            { yPercent: 0, opacity: 1, duration: SPLIT_REVEAL.duration },
+            position + navDivs.length * NAV_ENTRANCE_STAGGER
+        );
+    }
+}
+
+function splitEntranceElement(el) {
+    if (!el) return null;
+    el.style.visibility = "visible";
+    forceReflow(el);
+    const split = splitElementAtCurrentWidth(el);
+    if (!split.lines.length) return null;
+    primeSplitLines(split.lines);
+    return split.lines;
+}
+
+function prepareHomeEntranceSplits() {
+    const roots = getEntranceStashRoots();
+    roots.forEach(el => {
+        el.style.visibility = "visible";
+    });
+    forceReflow(document.documentElement);
+
+    entranceSplits = {
+        logoLines: splitEntranceElement(document.querySelector(".navigation .logo")),
+        burgerLines: splitEntranceElement(document.querySelector(".navigation .burger")),
+        h1Lines: splitEntranceElement(document.querySelector(".hero h1")),
+        scrollLines: splitEntranceElement(document.querySelector(".hero h6")),
+        logoImg: document.querySelector(".navigation .logo img"),
+        burgerImg: null,
+    };
+
+    roots.forEach(el => {
+        el.style.visibility = "hidden";
+    });
+    primeNavLinksForEntrance();
+
+    if (!entranceSplits.logoLines && entranceSplits.logoImg) {
+        gsap.set(entranceSplits.logoImg, {
+            yPercent: 150,
+            opacity: 0,
+            transformOrigin: "50% 100%",
+        });
+    }
+
+    if (!entranceSplits.burgerLines) {
+        const burgerImg = document.querySelector(".navigation .burger img");
+        if (burgerImg) {
+            entranceSplits.burgerImg = burgerImg;
+            gsap.set(burgerImg, {
+                yPercent: 150,
+                opacity: 0,
+                transformOrigin: "50% 100%",
+            });
+        }
+    }
+}
+
+function addSplitRevealToTimeline(tl, lines, position) {
+    if (!lines?.length) return;
+    tl.fromTo(
+        lines,
+        { yPercent: 150, opacity: 0 },
+        {
+            ...splitRevealVisibleProps(),
+            onComplete: () => settleSplitLines(lines),
+        },
+        position
+    );
+}
+
+function playHomeEntranceSequence() {
+    if (!entranceSplits) prepareHomeEntranceSplits();
+
+    const splits = entranceSplits;
+    const navItems = getNavLinkEntranceItems();
+    const fadeTargets = getEntranceFadeTargets();
+
+    const tl = gsap.timeline({
+        defaults: { ease: SPLIT_REVEAL.ease },
+        onComplete: finishEntranceWidgetHide,
+    });
+    const step = 0.12;
+    let at = 0;
+
+    tl.add(() => showEntranceRoot(".navigation .logo"), at);
+
+    if (splits.logoLines) {
+        addSplitRevealToTimeline(tl, splits.logoLines, at);
+    } else if (splits.logoImg) {
+        tl.fromTo(
+            splits.logoImg,
+            { yPercent: 150, opacity: 0 },
+            { yPercent: 0, opacity: 1, duration: SPLIT_REVEAL.duration },
+            at
+        );
+    }
+
+    const tHero = 0.06;
+    const tLinks = step;
+
+    if (navItems.length) {
+        tl.add(() => showEntranceRoot(".navigation .menu .links"), tLinks);
+        tl.fromTo(
+            navItems,
+            { yPercent: 150, opacity: 0 },
+            {
+                yPercent: 0,
+                opacity: 1,
+                duration: SPLIT_REVEAL.duration,
+                stagger: 0.06,
+            },
+            tLinks
+        );
+    }
+
+    const tBurger = tLinks + 0.22;
+
+    tl.add(() => showEntranceRoot(".hero"), tHero);
+    addSplitRevealToTimeline(tl, splits.h1Lines, tHero);
+    tl.add(() => buildHeroElementsTimeline()?.play(0), tHero);
+
+    tl.add(() => showEntranceRoot(".navigation .burger"), tBurger);
+    if (splits.burgerLines) {
+        addSplitRevealToTimeline(tl, splits.burgerLines, tBurger);
+    } else if (splits.burgerImg) {
+        tl.fromTo(
+            splits.burgerImg,
+            { yPercent: 150, opacity: 0 },
+            { yPercent: 0, opacity: 1, duration: SPLIT_REVEAL.duration },
+            tBurger
+        );
+    }
+
+    const tScroll = tBurger + 0.1;
+    addSplitRevealToTimeline(tl, splits.scrollLines, tScroll);
+
+    const tFade = tHero + 0.2;
+    if (fadeTargets.length) {
+        tl.add(beginEntranceWidgetFade, tFade);
+        tl.to(
+            fadeTargets,
+            {
+                opacity: 1,
+                duration: ENTRANCE_WIDGET_FADE_DURATION,
+                ease: ENTRANCE_WIDGET_FADE_EASE,
+                stagger: 0.06,
+            },
+            tFade
+        );
+    }
+
+    splitTweens.push(tl);
+    heroPageEntrancePlayed = true;
+}
+
 function primeSplitLines(lines) {
     gsap.set(lines, {
-        clipPath: SPLIT_LINE_REVEAL.clipHidden,
         yPercent: 150,
-        skewY: -1,
-        opacity: 1,
-        overflow: "visible",
+        opacity: 0,
         transformOrigin: "50% 100%",
-        willChange: "clip-path, transform",
     });
 }
 
 function settleSplitLines(lines) {
     gsap.set(lines, {
-        clipPath: "none",
         yPercent: 0,
-        skewY: 0,
         opacity: 1,
-        overflow: "visible",
-        willChange: "auto",
         clearProps: "transform",
     });
 }
 
+function splitRevealVisibleProps() {
+    return {
+        yPercent: 0,
+        opacity: 1,
+        duration: SPLIT_REVEAL.duration,
+        ease: SPLIT_REVEAL.ease,
+        stagger: SPLIT_REVEAL.stagger,
+    };
+}
+
 function animateSplitLines(lines, triggerEl) {
+    const hidden = { yPercent: 150, opacity: 0 };
+    const visible = {
+        ...splitRevealVisibleProps(),
+        onComplete: () => settleSplitLines(lines),
+    };
+
     primeSplitLines(lines);
-    return gsap.to(lines, {
+
+    if (splitPlayEntrance && isInInitialViewport(triggerEl)) {
+        return gsap.fromTo(lines, hidden, visible);
+    }
+
+    return gsap.fromTo(lines, hidden, {
+        ...visible,
         scrollTrigger: {
             trigger: triggerEl,
             start: "top 100%",
@@ -224,25 +685,26 @@ function animateSplitLines(lines, triggerEl) {
             toggleActions: "play none none none",
             invalidateOnRefresh: true,
         },
-        duration: SPLIT_LINE_REVEAL.duration,
-        clipPath: SPLIT_LINE_REVEAL.clipVisible,
-        yPercent: 0,
-        skewY: 0,
-        opacity: 1,
-        ease: SPLIT_LINE_REVEAL.ease,
-        stagger: SPLIT_LINE_REVEAL.stagger,
-        onComplete: () => settleSplitLines(lines),
     });
 }
 
 function getSplitTargets() {
-    const merged = [
-        ...gsap.utils.toArray(SPLIT_BASE_SELECTORS),
-        ...gsap.utils.toArray(SPLIT_NAV_SELECTORS),
-    ];
-    return [...new Set(merged)].filter(
-        el => !el.closest(".catalog-content, .brands-catalog")
-    );
+    return gsap.utils
+        .toArray(SPLIT_SELECTORS)
+        .filter(el => !el.closest(".catalog-content, .brands-catalog"));
+}
+
+function bootEntranceWidgetHide() {
+    if (!document.querySelector(".main.home")) return;
+    document.documentElement.classList.add("hide-entrance-widgets");
+    hideEntranceFadeWidgets();
+    watchEntranceFadeWidgets();
+}
+
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootEntranceWidgetHide);
+} else {
+    bootEntranceWidgetHide();
 }
 
 async function whenLayoutReadyForSplit() {
@@ -325,6 +787,7 @@ function splitElementAtCurrentWidth(el) {
 }
 
 function revertSplitText() {
+    entranceSplits = null;
     splitTweens.forEach(tween => {
         tween.scrollTrigger?.kill();
         tween.kill();
@@ -345,6 +808,9 @@ function revertSplitText() {
     gsap.killTweensOf(targets);
     targets.forEach(el => {
         el.style.removeProperty("visibility");
+        if (splitPlayEntrance && isInInitialViewport(el)) {
+            el.style.visibility = "hidden";
+        }
         gsap.set(el, { clearProps: "transform,opacity" });
         el.querySelectorAll(".split-child, .split-parent").forEach(node => {
             gsap.killTweensOf(node);
@@ -353,38 +819,87 @@ function revertSplitText() {
     });
 }
 
-async function initializeSplitTextWorker() {
+async function initializeSplitTextWorker({ entrance = false } = {}) {
+    if (entrance && splitEntranceDone) entrance = false;
+    splitPlayEntrance = entrance;
+
     revertSplitText();
 
     await whenLayoutReadyForSplit();
 
     const headings = getSplitTargets();
-    headings.forEach(title => {
-        title.style.visibility = "hidden";
-    });
 
-    await whenLayoutReadyForSplit();
+    if (!splitPlayEntrance) {
+        headings.forEach(title => {
+            title.style.visibility = "hidden";
+        });
+        await whenLayoutReadyForSplit();
+    }
 
     try {
         forceReflow(document.documentElement);
         const layoutWidth = window.innerWidth;
 
-        headings.forEach(title => {
-            title.style.visibility = "visible";
-        });
-        forceReflow(document.documentElement);
+        const homeEntrance = splitPlayEntrance && isHomePage();
+
+        if (splitPlayEntrance) {
+            primeNavLinksForEntrance();
+            if (homeEntrance) {
+                prepareHomeEntranceSplits();
+            } else {
+                revealEntranceStashRoots();
+            }
+        } else {
+            headings.forEach(title => {
+                title.style.visibility = "visible";
+            });
+            forceReflow(document.documentElement);
+        }
+
+        const entranceLineGroups = [];
 
         headings.forEach(title => {
+            if (homeEntrance && isHomeEntranceExclusive(title)) return;
+
+            const entranceTarget = splitPlayEntrance && isInInitialViewport(title);
+
+            if (entranceTarget && !homeEntrance) {
+                title.style.visibility = "visible";
+            }
             forceReflow(title);
 
             const split = splitElementAtCurrentWidth(title);
             if (!split.lines.length) return;
 
+            if (entranceTarget && !homeEntrance) {
+                primeSplitLines(split.lines);
+                entranceLineGroups.push({ lines: split.lines, title });
+                return;
+            }
+
             splitTweens.push(animateSplitLines(split.lines, title));
         });
 
+        if (splitPlayEntrance && entranceLineGroups.length && !homeEntrance) {
+            const entranceTimeline = gsap.timeline();
+            entranceLineGroups.forEach(({ lines }) => {
+                entranceTimeline.fromTo(
+                    lines,
+                    { yPercent: 150, opacity: 0 },
+                    {
+                        ...splitRevealVisibleProps(),
+                        onComplete: () => settleSplitLines(lines),
+                    },
+                    0
+                );
+            });
+            splitTweens.push(entranceTimeline);
+        }
+
         splitLayoutWidth = layoutWidth;
-        settleVisibleSplitLines();
+        if (!splitPlayEntrance) {
+            settleVisibleSplitLines();
+        }
     } finally {
         headings.forEach(title => {
             title.style.removeProperty("visibility");
@@ -439,16 +954,18 @@ function scheduleSplitTextReflow() {
     ============================================== */
 
 
-    window.addEventListener('load', () => {
-      const overlay = document.getElementById('pagecover');
-      overlay.style.opacity = '0';
-
-      overlay.addEventListener('transitionend', () => {
-        overlay.style.display = 'none';
-      });
-    });
-
-
+window.addEventListener("load", () => {
+    const pageCover = document.getElementById("pagecover");
+    if (!pageCover) return;
+    pageCover.style.opacity = "0";
+    pageCover.addEventListener(
+        "transitionend",
+        () => {
+            pageCover.style.display = "none";
+        },
+        { once: true }
+    );
+});
 
 window.onload = function () {
   
@@ -464,6 +981,28 @@ window.onload = function () {
     const overlaySecond = document.createElement("div");
     overlaySecond.className = "page-overlay-second";
     document.body.appendChild(overlaySecond);
+
+    stashEntranceViewportContent();
+
+    let entranceKickoff = false;
+    const kickEntranceOnce = () => {
+        if (entranceKickoff) return;
+        entranceKickoff = true;
+        void startEntranceAnimations();
+    };
+
+    gsap.to(".page-overlay-first", {
+        height: "0dvh",
+        duration: 1.1,
+        delay: 0.1,
+        ease: "expo.inOut",
+        onUpdate() {
+            if (this.progress() >= ENTRANCE_OVERLAY_TRIGGER_PROGRESS) {
+                kickEntranceOnce();
+            }
+        },
+        onComplete: kickEntranceOnce,
+    });
 
     let lastUrl = "";
     let preloadedPages = {};
@@ -541,12 +1080,6 @@ window.onload = function () {
     });
   
   
-    gsap.to(".page-overlay-first", { 
-      height: "0dvh", 
-      duration: 1.1,
-      delay:0.1,
-      ease: "expo.inOut" 
-    });
   
   
   
@@ -603,22 +1136,6 @@ document.querySelectorAll(".container-image img, .branch-image img, .grid-image 
 
     gsap.from(".expertise .niche", { yPercent: 100, opacity: 0, duration: 1.8, ease: "power4.out", stagger: 0.050, scrollTrigger: { trigger: ".expertise", start: "top 90%", end: "bottom 10%" } });
 
-  
-  
-   gsap.from(".hero h1, .catalog-container, .product-catalog, .blog-container, .contact-section, .page.brand", {
-    scale: 1.1, 
-    transformOrigin: "center center", 
-    duration: 1.5,
-     delay:-0.3,
-    ease: "power4.inOut",
-    immediateRender: false 
-  });
-   
-  
-  
-  
-  
-  
   
   
     /* ==============================================
@@ -832,33 +1349,6 @@ document.querySelectorAll(".container-image img, .branch-image img, .grid-image 
               menuTimeline.to(menuBg, { backgroundColor: '#fff', duration: 0.5, ease: 'power2.inOut' }, 0);
           });
 
-/* ==============================================
-   Hero Elements Animation
-============================================== */
-
-const isMobile = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT}px)`).matches;
-gsap.set(".hero-elements img", { rotation: -240, y: "80dvh", opacity: 0 }); // Start images at the bottom (150dvh)
-
-const images = gsap.utils.toArray(".hero-elements img");
-const totalRounds = 100; // Set the total number of rounds
-const tl = gsap.timeline({
-    repeat: 0, // No automatic repeat; handle all rounds in the timeline itself
-    defaults: { ease: "expo.inOut", duration: 2 }
-});
-
-// Bake 100 rounds into the timeline
-for (let round = 0; round < totalRounds; round++) {
-    images.forEach((img, index) => {
-        const startTime = round * images.length * 2 + index * 2; // Calculate start time per round and per image
-        tl.to(img, { rotation: 0, y: "0dvh", opacity: 1 }, startTime) // Bottom (150dvh) to center (0dvh)
-          .to(img, { rotation: 240, y: "-80dvh", opacity: 0 }, startTime + 2) // Center (0dvh) to top (-150dvh)
-          .set(img, { rotation: -240, y: "80dvh", opacity: 0 }, startTime + images.length * 2); // Reset to bottom
-    });
-}
-
-
-  
-  
 class DragScroll {
     constructor(el, wrapSelector, itemSelector) {
         this.el = el;
