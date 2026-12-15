@@ -184,9 +184,8 @@ html {
 
   .split-parent,
   .split-child {
-    overflow-y: clip !important;
-    padding-bottom: 0.08vw;
-    margin-bottom: -0.08vw;
+    overflow: visible;
+    line-height: inherit;
   }
 
 

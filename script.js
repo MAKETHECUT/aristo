@@ -149,16 +149,33 @@ const MOBILE_BREAKPOINT = 650;
 
 let splitInstances = [];
 let splitTweens = [];
-let splitInitGeneration = 0;
 let splitLayoutWidth = 0;
 let splitResizeTimer;
 let splitTextInitTimer;
+let splitTextInitPromise = null;
+let splitTextInitPending = false;
 
 function requestSplitTextInit() {
+    splitTextInitPending = true;
     clearTimeout(splitTextInitTimer);
     splitTextInitTimer = setTimeout(() => {
+        splitTextInitPending = false;
         void initializeSplitText();
-    }, 120);
+    }, 160);
+}
+
+function initializeSplitText() {
+    if (splitTextInitPromise) return splitTextInitPromise;
+
+    splitTextInitPromise = initializeSplitTextWorker().finally(() => {
+        splitTextInitPromise = null;
+        if (splitTextInitPending) {
+            splitTextInitPending = false;
+            requestSplitTextInit();
+        }
+    });
+
+    return splitTextInitPromise;
 }
 
 const SPLIT_SELECTORS =
@@ -215,6 +232,15 @@ function unwrapSplitRoots() {
     });
 }
 
+function cleanupOrphanSplitWrappers() {
+    document.querySelectorAll(".split-parent").forEach(parent => {
+        const host = parent.parentElement;
+        if (!host) return;
+        while (parent.firstChild) host.insertBefore(parent.firstChild, parent);
+        parent.remove();
+    });
+}
+
 function wrapSplitLineParents(lines) {
     lines.forEach(line => {
         if (line.parentElement?.classList.contains("split-parent")) return;
@@ -247,20 +273,32 @@ function revertSplitText() {
     });
     splitTweens = [];
 
-    splitInstances.forEach(instance => instance.revert());
+    splitInstances.forEach(instance => {
+        try {
+            instance.revert();
+        } catch (_) {}
+    });
     splitInstances = [];
+
+    cleanupOrphanSplitWrappers();
     unwrapSplitRoots();
 
-    getSplitTargets().forEach(el => {
+    const targets = getSplitTargets();
+    gsap.killTweensOf(targets);
+    targets.forEach(el => {
         el.style.removeProperty("visibility");
+        gsap.set(el, { clearProps: "transform,opacity" });
+        el.querySelectorAll(".split-child, .split-parent").forEach(node => {
+            gsap.killTweensOf(node);
+            gsap.set(node, { clearProps: "all" });
+        });
     });
 }
 
-async function initializeSplitText() {
-    const generation = ++splitInitGeneration;
+async function initializeSplitTextWorker() {
+    revertSplitText();
 
     await whenLayoutReadyForSplit();
-    if (generation !== splitInitGeneration) return;
 
     const headings = getSplitTargets();
     headings.forEach(title => {
@@ -268,49 +306,84 @@ async function initializeSplitText() {
     });
 
     await whenLayoutReadyForSplit();
-    if (generation !== splitInitGeneration) return;
 
-    forceReflow(document.documentElement);
-    splitLayoutWidth = window.innerWidth;
+    try {
+        forceReflow(document.documentElement);
+        const layoutWidth = window.innerWidth;
 
-    headings.forEach(title => {
-        title.style.visibility = "visible";
-        forceReflow(title);
+        headings.forEach(title => {
+            title.style.visibility = "visible";
+        });
+        forceReflow(document.documentElement);
 
-        const split = splitElementAtCurrentWidth(title);
-        const tween = gsap.fromTo(
-            split.lines,
-            { yPercent: 150, opacity: 0 },
-            {
+        headings.forEach(title => {
+            forceReflow(title);
+
+            const split = splitElementAtCurrentWidth(title);
+            if (!split.lines.length) return;
+
+            gsap.set(split.lines, { yPercent: 150, opacity: 0 });
+            const tween = gsap.to(split.lines, {
                 scrollTrigger: {
                     trigger: title,
                     start: "top 100%",
                     end: "bottom 100%",
                     toggleActions: "play none none none",
+                    invalidateOnRefresh: true,
                 },
                 duration: 1.3,
                 yPercent: 0,
                 ease: "power4.out",
                 stagger: 0.1,
                 opacity: 1,
-            }
-        );
-        splitTweens.push(tween);
-    });
+            });
+            splitTweens.push(tween);
+        });
 
+        splitLayoutWidth = layoutWidth;
+        settleVisibleSplitLines();
+    } finally {
+        headings.forEach(title => {
+            title.style.removeProperty("visibility");
+        });
+    }
+}
+
+function settleVisibleSplitLines() {
     ScrollTrigger.refresh();
+    const revealY = window.innerHeight * 0.92;
+
+    splitTweens.forEach(tween => {
+        const st = tween.scrollTrigger;
+        if (!st) return;
+
+        const trigger = st.trigger;
+        if (!trigger || !(trigger instanceof Element)) return;
+
+        const rect = trigger.getBoundingClientRect();
+        if (rect.top < revealY || st.progress > 0) {
+            tween.progress(1, false);
+        }
+    });
 }
 
 function scheduleSplitTextReflow() {
     clearTimeout(splitResizeTimer);
     splitResizeTimer = setTimeout(() => {
         const width = window.innerWidth;
-        if (!splitLayoutWidth && !splitInstances.length) return;
-        if (width === splitLayoutWidth && splitInstances.length) return;
+        if (splitLayoutWidth && width === splitLayoutWidth && splitInstances.length) {
+            return;
+        }
+
+        splitLayoutWidth = 0;
+        if (splitTextInitPromise) {
+            splitTextInitPending = true;
+            return;
+        }
 
         revertSplitText();
         requestSplitTextInit();
-    }, 250);
+    }, 350);
 }
 
 
