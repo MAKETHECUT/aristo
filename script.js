@@ -67,7 +67,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Delay SplitType until language is applied
             setTimeout(() => {
                 removeLoadingOverlay(); // Show the page
-                initializeSplitText(); // Initialize animations after language is set
+                requestSplitTextInit(); // Initialize animations after language is set
             }, 300);
         }
     };
@@ -86,7 +86,7 @@ document.addEventListener("DOMContentLoaded", () => {
         updateLanguageSettings(newLang);
 
         revertSplitText(); // Reset SplitType
-        initializeSplitText(); // Reinitialize SplitType
+        requestSplitTextInit(); // Reinitialize SplitType
     });
 });
 
@@ -141,15 +141,25 @@ function removeLoadingOverlay() {
 }
 
 // ==============================================
-// SplitType Animation Logic with Smoother Animations (Desktop Only)
+// SplitText line reveal (ScrollTrigger)
 // ==============================================
 gsap.registerPlugin(SplitText, ScrollTrigger);
+
+const MOBILE_BREAKPOINT = 650;
 
 let splitInstances = [];
 let splitTweens = [];
 let splitInitGeneration = 0;
 let splitLayoutWidth = 0;
 let splitResizeTimer;
+let splitTextInitTimer;
+
+function requestSplitTextInit() {
+    clearTimeout(splitTextInitTimer);
+    splitTextInitTimer = setTimeout(() => {
+        void initializeSplitText();
+    }, 120);
+}
 
 const SPLIT_SELECTORS =
     "h1,h2,h3,h4,h5,h6,p,.logo,.burger,.footer-links";
@@ -247,8 +257,6 @@ function revertSplitText() {
 }
 
 async function initializeSplitText() {
-    if (window.innerWidth <= 767) return;
-
     const generation = ++splitInitGeneration;
 
     await whenLayoutReadyForSplit();
@@ -294,15 +302,14 @@ async function initializeSplitText() {
 }
 
 function scheduleSplitTextReflow() {
-    if (window.innerWidth <= 767) return;
-
     clearTimeout(splitResizeTimer);
-    splitResizeTimer = setTimeout(async () => {
+    splitResizeTimer = setTimeout(() => {
         const width = window.innerWidth;
+        if (!splitLayoutWidth && !splitInstances.length) return;
         if (width === splitLayoutWidth && splitInstances.length) return;
 
         revertSplitText();
-        await initializeSplitText();
+        requestSplitTextInit();
     }, 250);
 }
 
@@ -550,7 +557,7 @@ document.querySelectorAll(".container-image img, .branch-image img, .grid-image 
     let lastWidth = window.innerWidth;
     window.addEventListener("resize", () => {
         const currentWidth = window.innerWidth;
-        if ((lastWidth > 767 && currentWidth <= 767) || (lastWidth <= 767 && currentWidth > 767)) {
+        if ((lastWidth > MOBILE_BREAKPOINT && currentWidth <= MOBILE_BREAKPOINT) || (lastWidth <= MOBILE_BREAKPOINT && currentWidth > MOBILE_BREAKPOINT)) {
             window.location.reload();
             return;
         }
@@ -696,13 +703,13 @@ document.querySelectorAll(".container-image img, .branch-image img, .grid-image 
 
       // Responsive adjustments for desktop and mobile
       gsap.matchMedia()
-          .add("(max-width: 767px)", () => {
+          .add(`(max-width: ${MOBILE_BREAKPOINT}px)`, () => {
               // Adjustments for mobile
               menuTimeline.to(".burger img", { y: -8, duration: 0.4, ease: "power3.inOut" }, 0);
               menuTimeline.to(menuBg, { backgroundColor: '#fff', duration: 0.5, ease: 'power2.inOut' }, 0);
 
           })
-          .add("(min-width: 768px)", () => {
+          .add(`(min-width: ${MOBILE_BREAKPOINT + 1}px)`, () => {
               // Adjustments for desktop
               menuTimeline.to(".burger img", { y: -2, duration: 0.5, ease: "power3.inOut" }, 0);
               menuTimeline.to(menuBg, { backgroundColor: '#fff', duration: 0.5, ease: 'power2.inOut' }, 0);
@@ -712,7 +719,7 @@ document.querySelectorAll(".container-image img, .branch-image img, .grid-image 
    Hero Elements Animation
 ============================================== */
 
-const isMobile = window.matchMedia("(max-width: 767px)").matches;
+const isMobile = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT}px)`).matches;
 gsap.set(".hero-elements img", { rotation: -240, y: "80dvh", opacity: 0 }); // Start images at the bottom (150dvh)
 
 const images = gsap.utils.toArray(".hero-elements img");
@@ -891,7 +898,7 @@ class AboutInfiniteGallery {
         this.originalWidth = 0;
         this.isDragging = false;
         this.dragStartX = 0;
-        this.lerp = window.innerWidth < 650 ? 0.1 : 0.06;
+        this.lerp = window.innerWidth <= MOBILE_BREAKPOINT ? 0.1 : 0.06;
         this.wheelMultiplier = 0.85;
         this.dragMultiplier = 3;
 
@@ -1342,7 +1349,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const overlayForm = document.querySelector('.overlay-form');
     const productInfoLink = document.querySelector('.product-info a');
 
-    if (window.innerWidth < 767) {
+    if (window.innerWidth <= MOBILE_BREAKPOINT) {
         timeline
             .set(overlayForm, { display: 'flex', yPercent: 100 })
             .to(overlayForm, { yPercent: 0, duration: 0.9, ease: 'expo.inOut' }, 0);
