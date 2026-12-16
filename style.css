@@ -170,6 +170,14 @@ html {
     */
   }
 
+  .split-text-pending {
+    visibility: hidden;
+  }
+
+  [data-split-revealed="true"] {
+    visibility: visible;
+  }
+
   .split-text-root,
   .split-parent,
   .split-child {
@@ -1334,11 +1342,16 @@ p {
   width:unset;
 }
 
+.about-slider {
+  touch-action: pan-y;
+}
 .about-gallery-wrapper {
   display:flex;
-  grid-gap:4vw;
+  grid-gap:5.5vw;
   align-items:start;
   justify-content:start;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 .about-gallery-item{
   min-width:40vw;
@@ -1533,7 +1546,7 @@ p {
     margin-bottom:20vw;
   }
   .about-gallery-wrapper {
-    grid-gap:7vw;
+    grid-gap:8.5vw;
   }
   .about-gallery-item {
     min-width:80vw;
@@ -1546,8 +1559,19 @@ p {
   [lang="he"] .thirty-years-h5 {
     font-size: 4vw;
   }
-  .about .container-image img {  
-    height:110vw;
+  .about .container-image {
+    flex: none;
+    width: 100%;
+    height: 56vh;
+    overflow: hidden;
+  }
+  .about .container-image img {
+    display: block;
+    width: 100%;
+    height: 70vh;
+    max-width: 100%;
+    object-fit: cover;
+    object-position: center;
   }
 }
 

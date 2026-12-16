@@ -83,7 +83,7 @@ document.addEventListener("DOMContentLoaded", () => {
         localStorage.setItem(PREFERRED_LANGUAGE_KEY, newLang);
         updateLanguageSettings(newLang);
 
-        revertSplitText();
+        revertSplitText({ resetRevealed: true });
         requestSplitTextInit();
     });
 });
@@ -219,6 +219,9 @@ async function startEntranceAnimations() {
         } else {
             playNavLinksEntrance();
             runHeroPageEntrance();
+            pendingEntranceTextTimeline?.play(0);
+            pendingEntranceTextTimeline = null;
+            playEntranceWidgetFade(0.2);
         }
         splitEntranceDone = true;
         ScrollTrigger.refresh();
@@ -237,6 +240,8 @@ async function startEntranceAnimations() {
 gsap.registerPlugin(SplitText, ScrollTrigger);
 
 const MOBILE_BREAKPOINT = 650;
+/** Ignore sub-pixel / scrollbar width jitter when only height changes. */
+const SPLIT_REFLOW_WIDTH_DELTA = 24;
 
 let splitInstances = [];
 let splitTweens = [];
@@ -278,6 +283,50 @@ function initializeSplitText(options = {}) {
 const SPLIT_SELECTORS =
     "h1,h2,h3,h4,h5,h6,p,.logo,.burger,.footer-links";
 
+function isSplitRevealed(el) {
+    return el instanceof Element && el.getAttribute("data-split-revealed") === "true";
+}
+
+function setSplitPending(el) {
+    if (!(el instanceof Element) || isSplitRevealed(el)) return;
+    el.classList.add("split-text-pending");
+    el.style.visibility = "hidden";
+}
+
+/** Visible for SplitText measure / line reveal (must drop pending — CSS hides pending hosts). */
+function showSplitHostForMeasure(el) {
+    if (!(el instanceof Element)) return;
+    el.classList.remove("split-text-pending");
+    el.style.visibility = "visible";
+}
+
+function showSplitHostForAnimation(el) {
+    showSplitHostForMeasure(el);
+}
+
+function detachSplitScrollTriggersForHost(hostEl) {
+    if (!(hostEl instanceof Element)) return;
+    splitTweens = splitTweens.filter(tween => {
+        const trigger = tween.scrollTrigger?.trigger;
+        if (trigger !== hostEl) return true;
+        tween.scrollTrigger?.kill();
+        tween.kill();
+        return false;
+    });
+}
+
+function markSplitRevealed(el) {
+    if (!(el instanceof Element)) return;
+    el.setAttribute("data-split-revealed", "true");
+    el.classList.remove("split-text-pending");
+    el.style.visibility = "visible";
+    detachSplitScrollTriggersForHost(el);
+}
+
+function primeSplitTargetsHidden() {
+    getSplitTargets().forEach(setSplitPending);
+}
+
 const SPLIT_REVEAL = {
     duration: 1.43,
     ease: "power4.out",
@@ -287,6 +336,16 @@ const SPLIT_REVEAL = {
 function isInInitialViewport(el) {
     const rect = el.getBoundingClientRect();
     return rect.top < window.innerHeight * 0.94 && rect.bottom > 0;
+}
+
+function isNonHomeHeroSplitEl(el) {
+    return el instanceof Element && el.matches(".hero h1, .hero h6");
+}
+
+function shouldPlaySplitEntranceImmediately(triggerEl) {
+    if (!splitPlayEntrance || !isInInitialViewport(triggerEl)) return false;
+    if (isHomePage()) return true;
+    return isNonHomeHeroSplitEl(triggerEl);
 }
 
 const ENTRANCE_OVERLAY_TRIGGER_PROGRESS = 0.6;
@@ -300,6 +359,7 @@ const ENTRANCE_FADE_SELECTORS =
     ".weglot-container, .wg-default, .userway_buttons_wrapper, .uwy, #userwayAccessibilityIcon";
 
 let entranceSplits = null;
+let pendingEntranceTextTimeline = null;
 
 function isHomePage() {
     return Boolean(document.querySelector(".main.home"));
@@ -350,8 +410,8 @@ function stashEntranceViewportContent() {
         el.style.visibility = "hidden";
     });
     getSplitTargets().forEach(el => {
-        if (isInInitialViewport(el)) {
-            el.style.visibility = "hidden";
+        if (isInInitialViewport(el) && !isSplitRevealed(el)) {
+            setSplitPending(el);
         }
     });
     gsap.set(".hero-elements img", { rotation: -240, y: "80dvh", opacity: 0 });
@@ -375,6 +435,29 @@ function beginEntranceWidgetFade() {
     getEntranceFadeTargets().forEach(el => {
         gsap.set(el, { visibility: "visible", opacity: 0 });
     });
+}
+
+function playEntranceWidgetFade(startAt = 0) {
+    const fadeTargets = getEntranceFadeTargets();
+    if (!fadeTargets.length) {
+        finishEntranceWidgetHide();
+        return null;
+    }
+
+    const tl = gsap.timeline({ onComplete: finishEntranceWidgetHide });
+    tl.add(beginEntranceWidgetFade, startAt);
+    tl.to(
+        fadeTargets,
+        {
+            opacity: 1,
+            duration: ENTRANCE_WIDGET_FADE_DURATION,
+            ease: ENTRANCE_WIDGET_FADE_EASE,
+            stagger: 0.06,
+        },
+        startAt
+    );
+    splitTweens.push(tl);
+    return tl;
 }
 
 function finishEntranceWidgetHide() {
@@ -480,7 +563,7 @@ function addNavEntranceToTimeline(tl, position) {
 
 function splitEntranceElement(el) {
     if (!el) return null;
-    el.style.visibility = "visible";
+    showSplitHostForMeasure(el);
     forceReflow(el);
     const split = splitElementAtCurrentWidth(el);
     if (!split.lines.length) return null;
@@ -530,14 +613,17 @@ function prepareHomeEntranceSplits() {
     }
 }
 
-function addSplitRevealToTimeline(tl, lines, position) {
+function addSplitRevealToTimeline(tl, lines, position, hostEl) {
     if (!lines?.length) return;
+    if (hostEl) {
+        tl.add(() => showSplitHostForAnimation(hostEl), position);
+    }
     tl.fromTo(
         lines,
         { yPercent: 150, opacity: 0 },
         {
             ...splitRevealVisibleProps(),
-            onComplete: () => settleSplitLines(lines),
+            onComplete: () => finishSplitReveal(lines, hostEl),
         },
         position
     );
@@ -558,8 +644,10 @@ function playHomeEntranceSequence() {
 
     tl.add(() => showEntranceRoot(".navigation .logo"), at);
 
+    const logoEl = document.querySelector(".navigation .logo");
+
     if (splits.logoLines) {
-        addSplitRevealToTimeline(tl, splits.logoLines, at);
+        addSplitRevealToTimeline(tl, splits.logoLines, at, logoEl);
     } else if (splits.logoImg) {
         tl.fromTo(
             splits.logoImg,
@@ -579,13 +667,17 @@ function playHomeEntranceSequence() {
 
     const tBurger = tLinks + 0.22;
 
+    const heroH1 = document.querySelector(".hero h1");
+    const burgerEl = document.querySelector(".navigation .burger");
+    const scrollEl = document.querySelector(".hero h6");
+
     tl.add(() => showEntranceRoot(".hero"), tHero);
-    addSplitRevealToTimeline(tl, splits.h1Lines, tHero);
+    addSplitRevealToTimeline(tl, splits.h1Lines, tHero, heroH1);
     tl.add(() => buildHeroElementsTimeline()?.play(0), tHero);
 
     tl.add(() => showEntranceRoot(".navigation .burger"), tBurger);
     if (splits.burgerLines) {
-        addSplitRevealToTimeline(tl, splits.burgerLines, tBurger);
+        addSplitRevealToTimeline(tl, splits.burgerLines, tBurger, burgerEl);
     } else if (splits.burgerImg) {
         tl.fromTo(
             splits.burgerImg,
@@ -596,7 +688,7 @@ function playHomeEntranceSequence() {
     }
 
     const tScroll = tBurger + 0.1;
-    addSplitRevealToTimeline(tl, splits.scrollLines, tScroll);
+    addSplitRevealToTimeline(tl, splits.scrollLines, tScroll, scrollEl);
 
     const tFade = tHero + 0.2;
     if (fadeTargets.length) {
@@ -633,6 +725,11 @@ function settleSplitLines(lines) {
     });
 }
 
+function finishSplitReveal(lines, hostEl) {
+    settleSplitLines(lines);
+    markSplitRevealed(hostEl);
+}
+
 function splitRevealVisibleProps() {
     return {
         yPercent: 0,
@@ -644,15 +741,21 @@ function splitRevealVisibleProps() {
 }
 
 function animateSplitLines(lines, triggerEl) {
+    if (isSplitRevealed(triggerEl)) return null;
+
     const hidden = { yPercent: 150, opacity: 0 };
     const visible = {
         ...splitRevealVisibleProps(),
-        onComplete: () => settleSplitLines(lines),
+        onStart: () => {
+            showSplitHostForAnimation(triggerEl);
+        },
+        onComplete: () => finishSplitReveal(lines, triggerEl),
     };
 
     primeSplitLines(lines);
+    setSplitPending(triggerEl);
 
-    if (splitPlayEntrance && isInInitialViewport(triggerEl)) {
+    if (shouldPlaySplitEntranceImmediately(triggerEl)) {
         return gsap.fromTo(lines, hidden, visible);
     }
 
@@ -674,8 +777,18 @@ function getSplitTargets() {
         .filter(el => !el.closest(".catalog-content, .brands-catalog"));
 }
 
+function bootSplitTargetsHidden() {
+    if (!document.body) return;
+    primeSplitTargetsHidden();
+}
+
+if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bootSplitTargetsHidden, { once: true });
+} else {
+    bootSplitTargetsHidden();
+}
+
 function bootEntranceWidgetHide() {
-    if (!document.querySelector(".main.home")) return;
     document.documentElement.classList.add("hide-entrance-widgets");
     hideEntranceFadeWidgets();
     watchEntranceFadeWidgets();
@@ -762,41 +875,128 @@ function splitElementAtCurrentWidth(el) {
         reduceWhiteSpace: false,
     });
     wrapSplitLineParents(split.lines);
+    split.__hostEl = el;
     splitInstances.push(split);
     return split;
 }
 
-function revertSplitText() {
-    entranceSplits = null;
+function killAllSplitTweens() {
     splitTweens.forEach(tween => {
         tween.scrollTrigger?.kill();
         tween.kill();
     });
     splitTweens = [];
+}
 
+function revertAllSplitDom() {
+    killAllSplitTweens();
     splitInstances.forEach(instance => {
         try {
             instance.revert();
         } catch (_) {}
     });
     splitInstances = [];
-
     cleanupOrphanSplitWrappers();
     unwrapSplitRoots();
+    entranceSplits = null;
+    pendingEntranceTextTimeline = null;
+}
+
+function revertSplitText({ resetRevealed = false } = {}) {
+    if (resetRevealed) {
+        getSplitTargets().forEach(el => {
+            el.removeAttribute("data-split-revealed");
+            el.classList.remove("split-text-pending");
+        });
+        revertAllSplitDom();
+        const targets = getSplitTargets();
+        gsap.killTweensOf(targets);
+        targets.forEach(el => {
+            gsap.set(el, { clearProps: "transform,opacity" });
+            el.querySelectorAll(".split-child, .split-parent").forEach(node => {
+                gsap.killTweensOf(node);
+                gsap.set(node, { clearProps: "all" });
+            });
+            setSplitPending(el);
+        });
+        return;
+    }
+
+    const keepRevealedHost = host =>
+        host instanceof Element && isSplitRevealed(host);
+
+    killAllSplitTweens();
+
+    splitInstances = splitInstances.filter(instance => {
+        const host = instance.__hostEl;
+        if (host && keepRevealedHost(host)) return true;
+        try {
+            instance.revert();
+        } catch (_) {}
+        return false;
+    });
 
     const targets = getSplitTargets();
     gsap.killTweensOf(targets);
     targets.forEach(el => {
-        el.style.removeProperty("visibility");
-        if (splitPlayEntrance && isInInitialViewport(el)) {
-            el.style.visibility = "hidden";
-        }
+        if (keepRevealedHost(el)) return;
         gsap.set(el, { clearProps: "transform,opacity" });
         el.querySelectorAll(".split-child, .split-parent").forEach(node => {
             gsap.killTweensOf(node);
             gsap.set(node, { clearProps: "all" });
         });
+        setSplitPending(el);
     });
+}
+
+async function reflowSplitTextWorker() {
+    if (splitBooting) return;
+
+    await whenLayoutReadyForSplit();
+
+    const targets = getSplitTargets();
+    if (!targets.length) return;
+
+    if (!splitInstances.length && !targets.some(el => el.querySelector(".split-child"))) {
+        if (!splitEntranceDone) return;
+        requestSplitTextInit();
+        return;
+    }
+
+    const revealedSet = new Set(targets.filter(isSplitRevealed));
+
+    revertAllSplitDom();
+
+    forceReflow(document.documentElement);
+    const layoutWidth = window.innerWidth;
+
+    targets.forEach(title => {
+        const wasRevealed = revealedSet.has(title);
+
+        showSplitHostForMeasure(title);
+        forceReflow(title);
+
+        const split = splitElementAtCurrentWidth(title);
+        if (!split.lines.length) {
+            markSplitRevealed(title);
+            return;
+        }
+
+        if (wasRevealed) {
+            settleSplitLines(split.lines);
+            markSplitRevealed(title);
+            return;
+        }
+
+        setSplitPending(title);
+        const tween = animateSplitLines(split.lines, title);
+        if (tween) splitTweens.push(tween);
+    });
+
+    splitLayoutWidth = layoutWidth;
+    ScrollTrigger.refresh();
+    settleVisibleSplitLines();
+    ScrollTrigger.update();
 }
 
 async function initializeSplitTextWorker({ entrance = false } = {}) {
@@ -807,14 +1007,10 @@ async function initializeSplitTextWorker({ entrance = false } = {}) {
 
     await whenLayoutReadyForSplit();
 
-    const headings = getSplitTargets();
+    const headings = getSplitTargets().filter(el => !isSplitRevealed(el));
 
-    if (!splitPlayEntrance) {
-        headings.forEach(title => {
-            title.style.visibility = "hidden";
-        });
-        await whenLayoutReadyForSplit();
-    }
+    headings.forEach(setSplitPending);
+    await whenLayoutReadyForSplit();
 
     try {
         forceReflow(document.documentElement);
@@ -829,11 +1025,6 @@ async function initializeSplitTextWorker({ entrance = false } = {}) {
             } else {
                 revealEntranceStashRoots();
             }
-        } else {
-            headings.forEach(title => {
-                title.style.visibility = "visible";
-            });
-            forceReflow(document.documentElement);
         }
 
         const entranceLineGroups = [];
@@ -843,36 +1034,44 @@ async function initializeSplitTextWorker({ entrance = false } = {}) {
 
             const entranceTarget = splitPlayEntrance && isInInitialViewport(title);
 
-            if (entranceTarget && !homeEntrance) {
-                title.style.visibility = "visible";
-            }
+            showSplitHostForMeasure(title);
             forceReflow(title);
 
             const split = splitElementAtCurrentWidth(title);
-            if (!split.lines.length) return;
+            if (!split.lines.length) {
+                markSplitRevealed(title);
+                return;
+            }
 
-            if (entranceTarget && !homeEntrance) {
+            setSplitPending(title);
+
+            if (entranceTarget && !homeEntrance && isNonHomeHeroSplitEl(title)) {
                 primeSplitLines(split.lines);
                 entranceLineGroups.push({ lines: split.lines, title });
                 return;
             }
 
-            splitTweens.push(animateSplitLines(split.lines, title));
+            const tween = animateSplitLines(split.lines, title);
+            if (tween) splitTweens.push(tween);
         });
 
         if (splitPlayEntrance && entranceLineGroups.length && !homeEntrance) {
-            const entranceTimeline = gsap.timeline();
-            entranceLineGroups.forEach(({ lines }) => {
+            const entranceTimeline = gsap.timeline({ paused: true });
+            entranceLineGroups.forEach(({ lines, title }, index) => {
                 entranceTimeline.fromTo(
                     lines,
                     { yPercent: 150, opacity: 0 },
                     {
                         ...splitRevealVisibleProps(),
-                        onComplete: () => settleSplitLines(lines),
+                        onStart: () => {
+                            showSplitHostForAnimation(title);
+                        },
+                        onComplete: () => finishSplitReveal(lines, title),
                     },
-                    0
+                    index * 0.08
                 );
             });
+            pendingEntranceTextTimeline = entranceTimeline;
             splitTweens.push(entranceTimeline);
         }
 
@@ -880,48 +1079,76 @@ async function initializeSplitTextWorker({ entrance = false } = {}) {
         if (!splitPlayEntrance) {
             settleVisibleSplitLines();
         }
-    } finally {
-        headings.forEach(title => {
-            title.style.removeProperty("visibility");
-        });
+    } catch (err) {
+        console.error("initializeSplitTextWorker failed", err);
     }
 }
 
+function playSplitRevealNow(tween) {
+    const st = tween.scrollTrigger;
+    const trigger = st?.trigger;
+    if (!(trigger instanceof Element) || isSplitRevealed(trigger)) return;
+
+    const lines = gsap.utils.toArray(tween.targets());
+    if (!lines.length) return;
+
+    st?.kill();
+    tween.kill();
+
+    showSplitHostForAnimation(trigger);
+    gsap.fromTo(
+        lines,
+        { yPercent: 150, opacity: 0 },
+        {
+            ...splitRevealVisibleProps(),
+            onComplete: () => finishSplitReveal(lines, trigger),
+        }
+    );
+}
+
 function settleVisibleSplitLines() {
-    ScrollTrigger.refresh();
     const revealY = window.innerHeight * 0.92;
 
-    splitTweens.forEach(tween => {
+    [...splitTweens].forEach(tween => {
         const st = tween.scrollTrigger;
         if (!st) return;
 
         const trigger = st.trigger;
-        if (!trigger || !(trigger instanceof Element)) return;
+        if (!trigger || !(trigger instanceof Element) || isSplitRevealed(trigger)) return;
 
         const rect = trigger.getBoundingClientRect();
         if (rect.top < revealY || st.progress > 0) {
-            tween.progress(1, false);
-            settleSplitLines(gsap.utils.toArray(tween.targets()));
+            playSplitRevealNow(tween);
         }
     });
+    ScrollTrigger.update();
+}
+
+function shouldReflowSplitForWidth(width) {
+    if (!splitLayoutWidth) return true;
+    return Math.abs(width - splitLayoutWidth) >= SPLIT_REFLOW_WIDTH_DELTA;
 }
 
 function scheduleSplitTextReflow() {
     clearTimeout(splitResizeTimer);
     splitResizeTimer = setTimeout(() => {
         const width = window.innerWidth;
-        if (splitLayoutWidth && width === splitLayoutWidth && splitInstances.length) {
+        if (!shouldReflowSplitForWidth(width)) {
             return;
         }
 
-        splitLayoutWidth = 0;
         if (splitTextInitPromise) {
             splitTextInitPending = true;
             return;
         }
 
-        revertSplitText();
-        requestSplitTextInit();
+        splitTextInitPromise = reflowSplitTextWorker().finally(() => {
+            splitTextInitPromise = null;
+            if (splitTextInitPending) {
+                splitTextInitPending = false;
+                scheduleSplitTextReflow();
+            }
+        });
     }, 350);
 }
 
@@ -1135,6 +1362,10 @@ document.querySelectorAll(".container-image img, .branch-image img, .grid-image 
         useRaf: true,
         infinite: false,
     });
+
+    window.__aristoLenis = lenis;
+
+    lenis.on("scroll", ScrollTrigger.update);
 
     // Ensure Lenis updates continuously
     function raf(time) {
@@ -1485,9 +1716,19 @@ class AboutInfiniteGallery {
         this.originalWidth = 0;
         this.isDragging = false;
         this.dragStartX = 0;
-        this.lerp = window.innerWidth <= MOBILE_BREAKPOINT ? 0.1 : 0.06;
+        this.lastPageScrollY = window.scrollY;
+        this.pendingTouch = false;
+        this.touchAxisLock = null;
+        this.lastFrameTime = 0;
+        this.touchDragListening = false;
+        this.snapScrollPositions = [];
+        this.isSnapping = false;
+        this.willSnapOnEnd = false;
         this.wheelMultiplier = 0.85;
         this.dragMultiplier = 3;
+        this.updateMotionSettings();
+
+        this.onRootTouchMove = (e) => this.onDragMove(e);
 
         this.stripClones();
         this.originalItems = this.getOriginalItems();
@@ -1580,6 +1821,43 @@ class AboutInfiniteGallery {
             smoothPhase = ((smoothPhase % prevOriginalWidth) + prevOriginalWidth) % prevOriginalWidth;
             this.smoothScrollX = this.originalWidth + smoothPhase;
         }
+
+        this.rebuildSnapPositions();
+    }
+
+    rebuildSnapPositions() {
+        const children = Array.from(this.container.children);
+        const third = children.length / 3;
+        if (third < 1) {
+            this.snapScrollPositions = [];
+            return;
+        }
+
+        this.snapScrollPositions = children.slice(third, third * 2).map((item) => item.offsetLeft);
+    }
+
+    snapToNearestImage() {
+        const snaps = this.snapScrollPositions;
+        const originalWidth = this.originalWidth;
+        if (!snaps.length || originalWidth <= 0) return;
+
+        let best = this.scrollX;
+        let bestDist = Infinity;
+
+        for (const snap of snaps) {
+            for (let wrap = -1; wrap <= 1; wrap++) {
+                const candidate = snap + wrap * originalWidth;
+                const dist = Math.abs(candidate - this.scrollX);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = candidate;
+                }
+            }
+        }
+
+        this.scrollX = best;
+        this.handleInfiniteScroll();
+        this.isSnapping = true;
     }
 
     isInViewport() {
@@ -1590,11 +1868,29 @@ class AboutInfiniteGallery {
         return rect.bottom > -leadAfter && rect.top < vh + leadBefore;
     }
 
+    updateMotionSettings() {
+        const isMobile = window.innerWidth <= MOBILE_BREAKPOINT;
+        this.touchScrollSync = isMobile;
+        this.lerp = 0.06;
+        this.scrollLerp = 0.22;
+        this.dragLerp = 0.18;
+        this.snapLerp = 0.12;
+        this.touchScrollMultiplier = 0.55;
+    }
+
+    getPageScrollY() {
+        const lenis = window.__aristoLenis;
+        if (lenis && typeof lenis.scroll === "number") return lenis.scroll;
+        return window.scrollY;
+    }
+
     bindEvents() {
         this.onWheel = (e) => this.handleWheel(e);
         window.addEventListener("wheel", this.onWheel, { passive: true });
 
         window.addEventListener("resize", () => {
+            this.updateMotionSettings();
+            this.lastPageScrollY = this.getPageScrollY();
             this.stripClones();
             this.originalItems = this.getOriginalItems();
             this.cloneItems();
@@ -1606,18 +1902,20 @@ class AboutInfiniteGallery {
         window.addEventListener("mousemove", (e) => this.onDragMove(e));
         window.addEventListener("mouseup", () => this.onDragEnd());
         this.root.addEventListener("touchstart", (e) => this.onDragStart(e), { passive: true });
-        window.addEventListener("touchmove", (e) => this.onDragMove(e), { passive: false });
-        window.addEventListener("touchend", () => this.onDragEnd());
+        this.root.addEventListener("touchend", () => this.onDragEnd());
+        this.root.addEventListener("touchcancel", () => this.onDragEnd());
     }
 
     handleInfiniteScroll() {
         const originalWidth = this.originalWidth;
+        const maxX = this.totalWidth - originalWidth;
         if (originalWidth <= 0) return;
 
-        if (this.scrollX < 0) {
+        while (this.scrollX < 0) {
             this.scrollX += originalWidth;
             this.smoothScrollX += originalWidth;
-        } else if (this.scrollX > this.totalWidth - originalWidth) {
+        }
+        while (this.scrollX > maxX) {
             this.scrollX -= originalWidth;
             this.smoothScrollX -= originalWidth;
         }
@@ -1631,17 +1929,80 @@ class AboutInfiniteGallery {
         this.handleInfiniteScroll();
     }
 
+    syncScrollFromPage() {
+        if (!this.touchScrollSync || this.isDragging || this.pendingTouch) return;
+
+        const scrollY = this.getPageScrollY();
+        if (this.isInViewport()) {
+            const deltaY = scrollY - this.lastPageScrollY;
+            if (deltaY !== 0) {
+                this.scrollX += deltaY * this.touchScrollMultiplier;
+                this.handleInfiniteScroll();
+            }
+        }
+        this.lastPageScrollY = scrollY;
+    }
+
+    enableTouchDrag() {
+        if (this.touchDragListening) return;
+        this.root.addEventListener("touchmove", this.onRootTouchMove, { passive: false });
+        this.touchDragListening = true;
+    }
+
+    disableTouchDrag() {
+        if (!this.touchDragListening) return;
+        this.root.removeEventListener("touchmove", this.onRootTouchMove);
+        this.touchDragListening = false;
+    }
+
     onDragStart(e) {
+        this.isSnapping = false;
+        this.willSnapOnEnd = false;
+
+        const touch = e.touches?.[0];
+        if (touch) {
+            this.pendingTouch = true;
+            this.touchAxisLock = null;
+            this.isDragging = false;
+            this.touchStartX = touch.clientX;
+            this.dragStartX = touch.clientX;
+            this.touchStartY = touch.clientY;
+            this.enableTouchDrag();
+            return;
+        }
+
         this.isDragging = true;
-        this.dragStartX = e.clientX ?? e.touches?.[0]?.clientX;
+        this.willSnapOnEnd = true;
+        this.dragStartX = e.clientX;
         this.root.style.cursor = "grabbing";
     }
 
     onDragMove(e) {
+        const touch = e.touches?.[0];
+        if (touch && this.pendingTouch) {
+            const deltaX = touch.clientX - this.touchStartX;
+            const deltaY = touch.clientY - this.touchStartY;
+            if (!this.touchAxisLock) {
+                if (Math.abs(deltaX) < 6 && Math.abs(deltaY) < 6) return;
+                this.touchAxisLock = Math.abs(deltaX) > Math.abs(deltaY) ? "x" : "y";
+                if (this.touchAxisLock === "y") {
+                    this.pendingTouch = false;
+                    this.disableTouchDrag();
+                    return;
+                }
+                this.pendingTouch = false;
+                this.isDragging = true;
+                this.willSnapOnEnd = true;
+                this.dragStartX = touch.clientX;
+                this.root.style.touchAction = "none";
+                this.root.style.cursor = "grabbing";
+            }
+        }
+
         if (!this.isDragging) return;
-        const x = e.clientX ?? e.touches?.[0]?.clientX;
+        const x = e.clientX ?? touch?.clientX;
         if (x == null) return;
-        if (e.cancelable && e.type === "touchmove") e.preventDefault();
+        if (e.cancelable && e.type === "touchmove" && this.touchAxisLock === "x") e.preventDefault();
         const deltaX = x - this.dragStartX;
         this.dragStartX = x;
         this.scrollX -= deltaX * this.dragMultiplier;
@@ -1649,14 +2010,43 @@ class AboutInfiniteGallery {
     }
 
     onDragEnd() {
+        const shouldSnap = this.willSnapOnEnd;
+
         this.isDragging = false;
+        this.pendingTouch = false;
+        this.touchAxisLock = null;
+        this.willSnapOnEnd = false;
+        this.disableTouchDrag();
+        this.lastPageScrollY = this.getPageScrollY();
+        this.root.style.touchAction = "";
         this.root.style.cursor = "";
+
+        if (shouldSnap) this.snapToNearestImage();
     }
 
-    animate() {
-        this.smoothScrollX += (this.scrollX - this.smoothScrollX) * this.lerp;
+    animate(time = 0) {
+        if (!this.lastFrameTime) this.lastFrameTime = time;
+        const dt = Math.min(time - this.lastFrameTime, 50);
+        this.lastFrameTime = time;
+
+        this.syncScrollFromPage();
+
+        let motionLerp = this.lerp;
+        if (this.isDragging) {
+            motionLerp = this.dragLerp;
+        } else if (this.isSnapping) {
+            motionLerp = this.snapLerp;
+        } else if (this.touchScrollSync && !this.pendingTouch) {
+            motionLerp = this.scrollLerp;
+        }
+        const lerpFactor = 1 - Math.exp(-motionLerp * 60 * (dt / 1000));
+        this.smoothScrollX += (this.scrollX - this.smoothScrollX) * lerpFactor;
+        if (this.isSnapping && Math.abs(this.scrollX - this.smoothScrollX) < 0.2) {
+            this.smoothScrollX = this.scrollX;
+            this.isSnapping = false;
+        }
         this.container.style.transform = `translateX(${-this.smoothScrollX}px)`;
-        requestAnimationFrame(() => this.animate());
+        requestAnimationFrame((t) => this.animate(t));
     }
 }
 
